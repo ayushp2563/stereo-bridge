@@ -11,7 +11,7 @@ Requires macOS 15 or later. To build from source, install Xcode 16 or newer (or 
 open "dist/Stereo Bridge.app"
 ```
 
-Use the packaged `.app` rather than `swift run`: its bundle includes the purpose string needed for macOS system-audio permission. Pass `--universal` to `build-app.sh` to build for Apple silicon and Intel together. The script signs locally for development. To publish on a website or the Mac App Store, see [Publishing](Packaging/PUBLISHING.md).
+Use the packaged `.app` rather than `swift run`: its bundle includes the purpose string needed for macOS system-audio permission. Pass `--universal` to `build-app.sh` to build for Apple silicon and Intel together. The script signs locally for development. To update the download on the website, see [Publishing](Packaging/PUBLISHING.md).
 
 ## Connect your speakers
 

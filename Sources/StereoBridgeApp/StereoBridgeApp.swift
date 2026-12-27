@@ -19,7 +19,7 @@ struct StereoBridgeApp: App {
         }
     }
 
-    /// Set by `scripts/release.sh`; development builds have no website.
+    /// Set by `scripts/release.sh` when `WEBSITE_URL` is given.
     private static let website = (Bundle.main.object(forInfoDictionaryKey: "StereoBridgeWebsite") as? String)
         .flatMap(URL.init(string:))
 }
