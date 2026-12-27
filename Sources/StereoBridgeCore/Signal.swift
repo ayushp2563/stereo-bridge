@@ -2,7 +2,7 @@ import Foundation
 import Synchronization
 
 public enum SpeakerChannel: String, CaseIterable, Codable, Hashable, Sendable {
-    case left, right, both
+    case left, right, both, center
 }
 
 public struct SpeakerSettings: Codable, Equatable, Sendable {
@@ -19,7 +19,12 @@ public struct SpeakerSettings: Codable, Equatable, Sendable {
     var packed: UInt64 {
         let gain = Float(volume.isFinite ? min(max(volume, 0), 1) : 0)
         let delay = UInt64(min(max(delayMilliseconds, 0), 500))
-        let mode: UInt64 = switch channel { case .left: 0; case .right: 1; case .both: 2 }
+        let mode: UInt64 = switch channel {
+        case .left: 0
+        case .right: 1
+        case .both: 2
+        case .center: 3
+        }
         return UInt64(gain.bitPattern) | (delay << 32) | (mode << 41)
     }
 }
@@ -76,6 +81,7 @@ struct Route: Equatable {
         let value: Float = switch mode {
         case 0: frame.left
         case 1: frame.right
+        case 3: frame.left * 0.5 + frame.right * 0.5
         default: count == 1 ? (frame.left + frame.right) * 0.5 : (channel == 0 ? frame.left : frame.right)
         }
         return min(max(value * gain, -1), 1)
@@ -135,11 +141,20 @@ final class SignalMixer {
         )
     }
 
-    func testSignal() -> StereoFrame {
+    func testSignal(syncPulse: Bool = false) -> StereoFrame {
         let elapsed = Double(toneFrame) / sampleRate
         toneFrame += 1
         if toneFrame == tonePeriod { toneFrame = 0 }
 
+        if syncPulse {
+            // A short, shaped pulse is easier to distinguish from an echo
+            // than a sustained tone. Identical channels keep every routing
+            // assignment (including a Center mix) at the same level.
+            guard elapsed < 0.012 else { return StereoFrame() }
+            let window = 0.5 - 0.5 * cos(2 * .pi * elapsed / 0.012)
+            let sample = Float(0.22 * window * sin(2 * .pi * 1_600 * elapsed))
+            return StereoFrame(left: sample, right: sample)
+        }
         let isLeft = elapsed < 1
         let t = isLeft ? elapsed : elapsed - 1
         let envelope = max(0, min(1, t / 0.01, (0.32 - t) / 0.02))

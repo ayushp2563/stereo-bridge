@@ -79,11 +79,15 @@ struct BridgeView: View {
                     isSelected: session.source == .systemAudio
                 ) { session.chooseSource(.systemAudio) }
                 SourceChoice(
-                    title: "Test Tone",
-                    subtitle: "Alternate left and right",
+                    title: "Speaker Test",
+                    subtitle: "Check channels or speaker timing",
                     icon: "waveform",
-                    isSelected: session.source == .testTone
-                ) { session.chooseSource(.testTone) }
+                    isSelected: session.source != .systemAudio
+                ) {
+                    if session.source == .systemAudio {
+                        session.chooseSource(.testTone)
+                    }
+                }
             }
             .disabled(session.isRunning)
 
@@ -109,13 +113,24 @@ struct BridgeView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             } else {
-                Label(
-                    "The tone switches sides automatically. Assign separate speakers to Left and Right to check their placement.",
-                    systemImage: "info.circle"
-                )
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                Picker("Speaker test", selection: Binding(
+                    get: { session.source },
+                    set: { session.chooseSource($0) }
+                )) {
+                    Text("Channel Check").tag(BridgeSource.testTone)
+                    Text("Sync Pulse").tag(BridgeSource.syncPulse)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .disabled(session.isRunning)
+
+                let hint = session.source == .syncPulse
+                    ? "A short pulse reaches all enabled outputs. If you hear two hits, add delay to the speaker you hear first."
+                    : "The tone switches between Left and Right. Center blends both, so a Center speaker will play both tones."
+                Label(hint, systemImage: "info.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -290,13 +305,15 @@ private struct OutputCard: View {
                 SettingColumn("Channel") {
                     Picker("Channel for \(output.name)", selection: setting(\.channel)) {
                         Text("Left").tag(SpeakerChannel.left)
+                        Text("Center").tag(SpeakerChannel.center)
                         Text("Right").tag(SpeakerChannel.right)
                         Text("Both").tag(SpeakerChannel.both)
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
+                    .help("Center sends a mono blend of Left and Right. Both preserves stereo on a stereo output.")
                 }
-                .frame(minWidth: 150)
+                .frame(minWidth: 200)
 
                 SettingColumn("Volume", value: "\(Int((settings.volume * 100).rounded()))%") {
                     Slider(value: setting(\.volume), in: 0...1, step: 0.01) {

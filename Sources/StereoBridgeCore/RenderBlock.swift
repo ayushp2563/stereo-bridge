@@ -21,6 +21,7 @@ final class RenderBlock: @unchecked Sendable {
     let soloIndex = Atomic<Int>(-1)
     let outputProbes: [OutputProbe]
     private let usesTap: Bool
+    private let syncPulse: Bool
     private let tapBuffers: [PCMBuffer]
     private let totalInputBuffers: Int
     private let bufferMap: [OutputBuffer]
@@ -36,8 +37,9 @@ final class RenderBlock: @unchecked Sendable {
     }
 
     init(rate: Double, tapBuffers: [PCMBuffer], totalInputBuffers: Int, speakerChannels: [Int], outputBuffers: [PCMBuffer],
-         settings: [SpeakerSettings], clockSpeaker: Int = 0) throws {
+         settings: [SpeakerSettings], clockSpeaker: Int = 0, syncPulse: Bool = false) throws {
         usesTap = !tapBuffers.isEmpty
+        self.syncPulse = syncPulse
         self.tapBuffers = tapBuffers
         self.totalInputBuffers = totalInputBuffers
         mixer = SignalMixer(sampleRate: rate, settings: settings, maximumBlockFrames: Self.maximumFrames)
@@ -147,7 +149,7 @@ final class RenderBlock: @unchecked Sendable {
         for offset in 0..<frames {
             let signal: StereoFrame
             if !usesTap {
-                signal = mixer.testSignal()
+                signal = mixer.testSignal(syncPulse: syncPulse)
             } else if let input {
                 signal = input.sample(at: offset, outputFrames: frames)
             } else {

@@ -10,6 +10,15 @@ import Testing
     #expect(route.sample(frame, channel: 0, count: 1) == 0.25)
 }
 
+@Test func centerMixBlendsStereoAndDuplicatesItOnStereoSpeakers() {
+    let route = Route(SpeakerSettings(channel: .center, volume: 0.5).packed, sampleRate: 48_000)
+    let asymmetric = StereoFrame(left: 0.75, right: -0.25)
+    #expect(route.sample(asymmetric, channel: 0, count: 2) == 0.125)
+    #expect(route.sample(asymmetric, channel: 1, count: 2) == 0.125)
+    #expect(route.sample(asymmetric, channel: 0, count: 1) == 0.125)
+    #expect(route.sample(StereoFrame(left: 0.8, right: -0.8), channel: 0, count: 2) == 0)
+}
+
 @Test func unchangedStereoRoutePreservesEveryInRangeSample() {
     let mixer = SignalMixer(sampleRate: 48_000, settings: [SpeakerSettings()], maximumBlockFrames: 128)
     for block in 0..<4 {
@@ -130,6 +139,51 @@ import Testing
     }
     #expect(left > 0.1)
     #expect(right > 0.1)
+}
+
+@Test func syncPulseIsIdenticalAcrossChannelsAndRepeatsWithSilenceBetweenHits() {
+    let rate = 8_000.0
+    let mixer = SignalMixer(sampleRate: rate, settings: [], maximumBlockFrames: 1)
+    var pulse: [StereoFrame] = []
+    for frame in 0..<16_000 {
+        let value = mixer.testSignal(syncPulse: true)
+        if frame < 96 {
+            #expect(value.left == value.right)
+            pulse.append(value)
+        } else {
+            #expect(value == StereoFrame())
+        }
+    }
+    #expect(pulse.contains { $0.left > 0.1 })
+    for value in pulse {
+        #expect(mixer.testSignal(syncPulse: true) == value)
+    }
+}
+
+@Test func syncPulseSupportsIndependentDelayForThreeChannelAssignments() {
+    let rate = 8_000.0
+    let mixer = SignalMixer(sampleRate: rate, settings: [
+        .init(channel: .left, delayMilliseconds: 10),
+        .init(channel: .center),
+        .init(channel: .right, delayMilliseconds: 25)
+    ], maximumBlockFrames: 240)
+    mixer.beginBlock()
+    for frame in 0..<240 {
+        mixer.write(mixer.testSignal(syncPulse: true), at: frame)
+    }
+    let firstPulseFrame = (0..<96).first {
+        abs(mixer.sample(speaker: 1, channel: 0, count: 2, offset: $0, blockFrames: 240)) > 0.02
+    }
+    guard let firstPulseFrame else {
+        Issue.record("Center output did not receive the sync pulse")
+        return
+    }
+    for (speaker, delay) in [(0, 80), (2, 200)] {
+        let first = (0..<240).first {
+            abs(mixer.sample(speaker: speaker, channel: 0, count: 2, offset: $0, blockFrames: 240)) > 0.02
+        }
+        #expect(first == firstPulseFrame + delay)
+    }
 }
 
 @Test func mirroredAggregateIsRejected() {

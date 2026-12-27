@@ -10,7 +10,7 @@ public struct AudioOutput: Identifiable, Hashable, Sendable {
 }
 
 public enum BridgeSource: String, CaseIterable, Hashable, Sendable {
-    case systemAudio, testTone
+    case systemAudio, testTone, syncPulse
 }
 
 public struct BridgeStatus: Sendable {
@@ -249,7 +249,8 @@ private final class BridgeSession {
         let renderer = try RenderBlock(rate: rate, tapBuffers: tapBuffers, totalInputBuffers: inputBuffers.count,
                                        speakerChannels: renderDevices.map(\.output.channelCount),
                                        outputBuffers: outputBuffers,
-                                       settings: ordered.map { $0.1 }, clockSpeaker: clockSpeaker)
+                                       settings: ordered.map { $0.1 }, clockSpeaker: clockSpeaker,
+                                       syncPulse: source == .syncPulse)
         self.renderer = renderer
         speakerActivity = Array(repeating: ProbeActivity(), count: renderDevices.count)
         let queue = DispatchQueue(label: "com.stereobridge.mac.audio", qos: .userInteractive)

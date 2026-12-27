@@ -23,15 +23,16 @@ import Testing
     #expect(throws: AudioFailure.self) {
         try bridge.start(source: .testTone, outputs: [(output, .init()), (output, .init())])
     }
-    for _ in 0..<2 {
-        try bridge.start(source: .testTone, outputs: [(output, .init(volume: 0.1))])
+    let runs: [BridgeSource] = [.testTone, .syncPulse, .testTone]
+    for source in runs {
+        try bridge.start(source: source, outputs: [(output, .init(channel: .center, volume: 0.1))])
         try await Task.sleep(for: .milliseconds(260))
         let status = try #require(bridge.status())
         #expect(status.issue == nil)
-        #expect(status.inputLevel > 0.1)
+        #expect(status.inputLevel > 0.02)
         let speaker = try #require(status.outputs[output.id])
         #expect(speaker.buffers == .available)
-        #expect(speaker.level > 0.01)
+        #expect(speaker.level > 0.002)
         #expect(speaker.level < 0.03)
         bridge.stop()
         #expect(bridge.status() == nil)
