@@ -27,6 +27,13 @@ Spotify and YouTube AirPlay playback and simultaneous streaming to the three phy
 
 If YouTube Music is already playing in Brave (or another Mac browser), use **Mac Audio / AirPlay**. You don’t need an iPhone or AirPlay for this. If Start fails, try **Test Tone** with the same enabled speakers. If that also fails, try one speaker at a time, then add the others; this helps distinguish an incompatible individual route from a limit on simultaneous Bluetooth connections. Copy the full error, including the format details if shown.
 
+### If a speaker is silent or the sound is muffled
+
+1. Stop the bridge and select that speaker in System Settings → Sound → Output. Play the same track directly in Brave. If it is also silent there, check the speaker’s own volume and Bluetooth connection before changing bridge settings.
+2. In Stereo Bridge, enable only that speaker, select **Both**, reset any added delay, and run **Test Tone**. Then enable the others. While running with more than one output, **Solo** mutes the other app outputs temporarily and leaves their settings intact. **Sending audio** means the bridge wrote a signal into that output’s Core Audio buffers; it cannot tell whether the Bluetooth speaker actually played it. **No output buffers** means macOS isn’t giving the app usable buffers for that speaker. Include this indicator and the displayed rate when reporting a problem.
+3. If music sounds clear on one speaker but hollow when several play, start with the two Soundcores on **Left** and **Right**, leaving the MEGABOOM off. With more than one speaker reproducing the same signal, different arrival times can make it sound hollow or doubled. Add delay only to the earlier speaker; **Reset Added Delay** returns selected outputs to zero. If one speaker sounds muffled even when playing alone, check System Settings → Sound → Input for a Bluetooth microphone in use and try switching input to the Mac’s microphone.
+4. Added delay can line up speakers with each other, but cannot undo Bluetooth playback delay relative to video.
+
 ## Limits
 
 - The Mac must expose a separate mono or stereo device for each independently controlled speaker. Pairing alone does not guarantee simultaneous playback. If a third output does not start reliably, test two outputs first.

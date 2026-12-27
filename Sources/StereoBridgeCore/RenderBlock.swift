@@ -2,6 +2,15 @@ import CoreAudio
 import Foundation
 import Synchronization
 
+final class OutputProbe {
+    let level = Atomic<UInt32>(0)
+    let cycles = Atomic<UInt64>(0)
+    // Scratch touched only by the single HAL render callback.
+    var pendingBuffers = 0
+    var bufferCount = 0
+    var peak: Float = 0
+}
+
 // Immutable topology; only the one HAL IOProc calls render. Settings and
 // diagnostics cross to the UI through atomics.
 final class RenderBlock: @unchecked Sendable {
@@ -9,10 +18,13 @@ final class RenderBlock: @unchecked Sendable {
     let level = Atomic<UInt32>(0)
     let fault = Atomic<Int>(0)
     let callbacks = Atomic<UInt64>(0)
+    let soloIndex = Atomic<Int>(-1)
+    let outputProbes: [OutputProbe]
     private let usesTap: Bool
     private let tapBuffers: [PCMBuffer]
     private let totalInputBuffers: Int
     private let bufferMap: [OutputBuffer]
+    private let clockBuffer: Int
     private var previousInput = StereoFrame()
     private static let maximumFrames = 16_384
 
@@ -24,7 +36,7 @@ final class RenderBlock: @unchecked Sendable {
     }
 
     init(rate: Double, tapBuffers: [PCMBuffer], totalInputBuffers: Int, speakerChannels: [Int], outputBuffers: [PCMBuffer],
-         settings: [SpeakerSettings]) throws {
+         settings: [SpeakerSettings], clockSpeaker: Int = 0) throws {
         usesTap = !tapBuffers.isEmpty
         self.tapBuffers = tapBuffers
         self.totalInputBuffers = totalInputBuffers
@@ -50,6 +62,13 @@ final class RenderBlock: @unchecked Sendable {
         guard index == speakerChannels.count else {
             throw AudioFailure("macOS did not expose all selected speaker channels.")
         }
+        guard let clockBuffer = bufferMap.firstIndex(where: { $0.speaker == clockSpeaker }) else {
+            throw AudioFailure("Core Audio did not expose buffers for the clock speaker.")
+        }
+        self.clockBuffer = clockBuffer
+        let probes = speakerChannels.map { _ in OutputProbe() }
+        for mapping in bufferMap { probes[mapping.speaker].bufferCount += 1 }
+        outputProbes = probes
     }
 
     func render(input: UnsafePointer<AudioBufferList>, output: UnsafeMutablePointer<AudioBufferList>) {
@@ -77,9 +96,9 @@ final class RenderBlock: @unchecked Sendable {
                 fail(outputs, reason: 3)
                 return
             }
-            if index == 0 { frames = count }
+            if index == clockBuffer { frames = count }
         }
-        // The first stream follows the aggregate clock. Its size defines
+        // The clock speaker's stream defines
         // the timebase for tones, delay, and metering. It can be empty while
         // Core Audio primes a link; other speakers resume on the next cycle.
         guard frames > 0, outputs.contains(where: { $0.mData != nil && $0.mDataByteSize > 0 }) else {
@@ -122,7 +141,8 @@ final class RenderBlock: @unchecked Sendable {
         } else {
             input = nil
         }
-        mixer.beginBlock()
+        let solo = soloIndex.load(ordering: .relaxed)
+        mixer.beginBlock(soloSpeaker: solo >= 0 ? solo : nil)
         var peak: Float = 0
         for offset in 0..<frames {
             let signal: StereoFrame
@@ -143,10 +163,16 @@ final class RenderBlock: @unchecked Sendable {
         let nextLevel = meterPeak(previous: lastLevel, blockPeak: peak, frames: frames, sampleRate: mixer.sampleRate)
         level.store(nextLevel.bitPattern, ordering: .relaxed)
 
+        for probe in outputProbes {
+            probe.pendingBuffers = probe.bufferCount
+            probe.peak = 0
+        }
         for index in outputs.indices {
             let buffer = outputs[index]
             let mapping = bufferMap[index]
-            guard let samples = buffer.mData else { continue }
+            guard let samples = buffer.mData, buffer.mDataByteSize > 0 else { continue }
+            let probe = outputProbes[mapping.speaker]
+            probe.pendingBuffers -= 1
             let format = mapping.format
             let outputFrames = Int(buffer.mDataByteSize) / (format.channels * format.pcm.bytes)
             for frame in 0..<outputFrames {
@@ -157,8 +183,15 @@ final class RenderBlock: @unchecked Sendable {
                         count: mapping.speakerChannels, position: position, blockFrames: frames
                     )
                     format.pcm.write(value, to: samples, at: frame * format.channels + channel)
+                    probe.peak = max(probe.peak, abs(value))
                 }
             }
+        }
+        for probe in outputProbes {
+            let previous = Float(bitPattern: probe.level.load(ordering: .relaxed))
+            let measured = meterPeak(previous: previous, blockPeak: probe.peak, frames: frames, sampleRate: mixer.sampleRate)
+            probe.level.store(measured.bitPattern, ordering: .relaxed)
+            if probe.pendingBuffers == 0 { _ = probe.cycles.wrappingAdd(1, ordering: .relaxed) }
         }
         mixer.endBlock(frames: frames)
     }

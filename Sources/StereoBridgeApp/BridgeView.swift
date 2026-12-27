@@ -129,10 +129,21 @@ struct BridgeView: View {
                 SettingsLink("Bluetooth Settings", pane: "com.apple.BluetoothSettings")
             }
 
-            Text("Pair and connect each Bluetooth speaker in System Settings, then enable it below.")
-                .foregroundStyle(.secondary)
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(session.isRunning
+                    ? "The meters show audio sent to macOS, not what the speakers play."
+                    : "Pair and connect each Bluetooth speaker in System Settings, then enable it below.")
+                    .foregroundStyle(.secondary)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if session.hasAddedDelay {
+                    Button("Reset Added Delay", action: session.resetDelays)
+                        .buttonStyle(.link)
+                        .font(.callout)
+                        .fixedSize()
+                }
+            }
 
             if let message = session.discoveryError {
                 Notice(title: "Couldn’t refresh outputs", message: message)
@@ -211,6 +222,7 @@ private struct OutputCard: View {
     private var selected: Bool { session.selectedIDs.contains(output.id) }
     private var connected: Bool { session.isConnected(output.id) }
     private var settings: SpeakerSettings { session.settings(for: output.id) }
+    private var signal: SpeakerSignal? { session.signals[output.id] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -231,6 +243,29 @@ private struct OutputCard: View {
                 }
                 .accessibilityElement(children: .combine)
                 Spacer()
+                if selected, session.isRunning {
+                    if let signal {
+                        HStack(spacing: 5) {
+                            if signal.buffers == .available, session.soloID == nil || session.soloID == output.id {
+                                SignalMeter(level: signal.level, segments: 6)
+                                    .accessibilityLabel("Audio sent to \(output.name)")
+                            }
+                            Text(signalLabel(signal))
+                                .font(.caption)
+                                .foregroundStyle(signal.buffers == .missing ? Color.orange : Color.secondary)
+                        }
+                        .help("This is an output from the app. It does not confirm that the speaker played it.")
+                    }
+                    if session.activeOutputs.count > 1 {
+                        Button(session.soloID == output.id ? "Unsolo" : "Solo") {
+                            session.toggleSolo(output.id)
+                        }
+                        .controlSize(.small)
+                        .disabled(!connected)
+                        .accessibilityLabel("\(session.soloID == output.id ? "Unsolo" : "Solo") \(output.name)")
+                        .help("Listen to this speaker alone without losing the other settings.")
+                    }
+                }
                 Toggle(isOn: Binding(
                     get: { selected },
                     set: { session.select(output.id, enabled: $0) }
@@ -288,7 +323,21 @@ private struct OutputCard: View {
         guard connected else { return "Disconnected" }
         let transport = output.isBluetooth ? "Bluetooth" : "Mac audio output"
         let channels = output.channelCount == 1 ? "1 channel" : "\(output.channelCount) channels"
+        if let rate = output.sampleRate {
+            let kilohertz = (Double(rate) / 1_000).formatted(.number.precision(.fractionLength(0...1)))
+            return "\(transport) · \(channels) · \(kilohertz) kHz"
+        }
         return "\(transport) · \(channels)"
+    }
+
+    private func signalLabel(_ signal: SpeakerSignal) -> String {
+        switch signal.buffers {
+        case .missing: return "No output buffers"
+        case .starting: return "Opening output"
+        case .available:
+            if let solo = session.soloID, solo != output.id { return "Muted by Solo" }
+            return signal.level >= SignalMeter.threshold ? "Sending audio" : "No audio sent"
+        }
     }
 
     private func setting<Value>(_ keyPath: WritableKeyPath<SpeakerSettings, Value>) -> Binding<Value> {
@@ -400,13 +449,13 @@ private struct TransportBar: View {
 
 private struct SignalMeter: View {
     let level: Double
+    var segments: Int = 12
     static let threshold = 0.005
-    private static let segments = 12
 
     var body: some View {
-        let lit = level < Self.threshold ? 0 : Int((level * Double(Self.segments)).rounded(.up))
+        let lit = level < Self.threshold ? 0 : Int((level * Double(segments)).rounded(.up))
         HStack(spacing: 3) {
-            ForEach(0..<Self.segments, id: \.self) { segment in
+            ForEach(0..<segments, id: \.self) { segment in
                 Capsule()
                     .fill(segment < lit ? Color.accentColor : Color.secondary.opacity(0.24))
                     .frame(width: 4, height: 18)

@@ -6,6 +6,7 @@ public struct AudioOutput: Identifiable, Hashable, Sendable {
     public let name: String
     public let isBluetooth: Bool
     public let channelCount: Int
+    public let sampleRate: Int?
 }
 
 public enum BridgeSource: String, CaseIterable, Hashable, Sendable {
@@ -15,6 +16,16 @@ public enum BridgeSource: String, CaseIterable, Hashable, Sendable {
 public struct BridgeStatus: Sendable {
     public let inputLevel: Double
     public let issue: String?
+    public let outputs: [String: SpeakerSignal]
+}
+
+public struct SpeakerSignal: Equatable, Sendable {
+    public enum BufferState: Equatable, Sendable {
+        case starting, available, missing
+    }
+
+    public let buffers: BufferState
+    public let level: Double
 }
 
 @MainActor
@@ -53,6 +64,10 @@ public final class AudioBridge {
         session?.update(uid: outputID, settings: settings)
     }
 
+    public func setSolo(outputID: String?) {
+        session?.setSolo(uid: outputID)
+    }
+
     public func status() -> BridgeStatus? {
         session?.status()
     }
@@ -71,8 +86,11 @@ public final class AudioBridge {
                   let name = try? HAL.value(object, kAudioObjectPropertyName, "" as CFString),
                   let uid = try? HAL.value(object, kAudioDevicePropertyDeviceUID, "" as CFString) else { return nil }
             let bluetooth = transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+            let rate = try? HAL.value(object, kAudioDevicePropertyNominalSampleRate, 0.0)
+            let sampleRate = rate.flatMap { (8_000...192_000).contains($0) ? Int($0.rounded()) : nil }
             return Device(object: object, output: AudioOutput(id: uid as String, name: name as String,
-                                                              isBluetooth: bluetooth, channelCount: channels))
+                                                              isBluetooth: bluetooth, channelCount: channels,
+                                                              sampleRate: sampleRate))
         }
     }
 }
@@ -84,6 +102,7 @@ private struct Device {
 
 private final class BridgeSession {
     private let devices: [Device]
+    private var renderDevices: [Device] = []
     private var tap = AudioObjectID(kAudioObjectUnknown)
     private var aggregate = AudioObjectID(kAudioObjectUnknown)
     private var proc: AudioDeviceIOProcID?
@@ -91,7 +110,14 @@ private final class BridgeSession {
     private var didStart = false
     private var lastCallbackCount: UInt64 = 0
     private var lastCallbackAt = ContinuousClock.now
+    private var startedAt = ContinuousClock.now
+    private var speakerActivity: [ProbeActivity] = []
     private var rate: Double = 0
+
+    private struct ProbeActivity {
+        var cycles: UInt64 = 0
+        var lastBufferedAt: ContinuousClock.Instant?
+    }
 
     init(devices: [Device]) { self.devices = devices }
 
@@ -144,8 +170,19 @@ private final class BridgeSession {
                       "Could not combine the selected outputs. Try enabling fewer speakers")
         let active = try HAL.ids(aggregate, kAudioAggregateDevicePropertyActiveSubDeviceList)
         guard Set(active) == Set(devices.map(\.object)) else {
-            throw AudioFailure("Some of the selected outputs could not join the audio session. Reconnect and try again.")
+            let missing = devices.filter { !active.contains($0.object) }.map(\.output.name).joined(separator: ", ")
+            throw AudioFailure(missing.isEmpty
+                ? "Core Audio added unexpected outputs to the audio session."
+                : "Core Audio could not start these outputs: \(missing). Reconnect them and try again.")
         }
+        let order = try HAL.value(aggregate, kAudioAggregateDevicePropertyFullSubDeviceList, nil as CFArray?) as? [String]
+        guard let order, order.count == devices.count, Set(order) == Set(devices.map(\.output.id)),
+              let clockSpeaker = order.firstIndex(of: primary) else {
+            throw AudioFailure("Core Audio returned an unexpected speaker order. Stop playback and reconnect the speakers.")
+        }
+        let byUID = Dictionary(uniqueKeysWithValues: zip(devices.map(\.output.id), zip(devices, settings)))
+        let ordered = order.compactMap { byUID[$0] }
+        renderDevices = ordered.map { $0.0 }
 
         rate = try HAL.value(aggregate, kAudioDevicePropertyNominalSampleRate, 0.0)
         guard (8_000...192_000).contains(rate) else { throw AudioFailure("The speaker sample rate is unsupported.") }
@@ -153,7 +190,7 @@ private final class BridgeSession {
         guard !outputStreams.isEmpty else { throw AudioFailure("No audio output streams are available.") }
         let outputBuffers = try HAL.pcmBuffers(outputStreams) { offset in
             var remaining = offset
-            for device in devices {
+            for device in renderDevices {
                 if remaining < device.output.channelCount { return device.output.name }
                 remaining -= device.output.channelCount
             }
@@ -181,10 +218,11 @@ private final class BridgeSession {
         }
 
         let renderer = try RenderBlock(rate: rate, tapBuffers: tapBuffers, totalInputBuffers: inputBuffers.count,
-                                       speakerChannels: devices.map(\.output.channelCount),
+                                       speakerChannels: renderDevices.map(\.output.channelCount),
                                        outputBuffers: outputBuffers,
-                                       settings: settings)
+                                       settings: ordered.map { $0.1 }, clockSpeaker: clockSpeaker)
         self.renderer = renderer
+        speakerActivity = Array(repeating: ProbeActivity(), count: renderDevices.count)
         let queue = DispatchQueue(label: "com.stereobridge.mac.audio", qos: .userInteractive)
         try HAL.check(AudioDeviceCreateIOProcIDWithBlock(&proc, aggregate, queue) { _, input, _, output, _ in
             renderer.render(input: input, output: output)
@@ -195,21 +233,30 @@ private final class BridgeSession {
         try HAL.check(AudioDeviceStart(aggregate, proc), "Could not start playback. Check the speaker connections and audio permissions")
         didStart = true
         lastCallbackAt = .now
+        startedAt = lastCallbackAt
     }
 
     func update(uid: String, settings: SpeakerSettings) {
-        guard let renderer, let index = devices.firstIndex(where: { $0.output.id == uid }) else { return }
+        guard let renderer, let index = renderDevices.firstIndex(where: { $0.output.id == uid }) else { return }
         renderer.mixer.routes[index].settings.store(settings.packed, ordering: .relaxed)
     }
 
+    func setSolo(uid: String?) {
+        let index = uid.flatMap { id in renderDevices.firstIndex(where: { $0.output.id == id }) }
+        renderer?.soloIndex.store(index ?? -1, ordering: .relaxed)
+    }
+
     func status() -> BridgeStatus {
-        guard let renderer else { return BridgeStatus(inputLevel: 0, issue: "No audio renderer is available.") }
+        guard let renderer else {
+            return BridgeStatus(inputLevel: 0, issue: "No audio renderer is available.", outputs: [:])
+        }
+        let now = ContinuousClock.now
         let active = try? HAL.ids(aggregate, kAudioAggregateDevicePropertyActiveSubDeviceList)
         let currentRate = try? HAL.value(aggregate, kAudioDevicePropertyNominalSampleRate, 0.0)
         let callbacks = renderer.callbacks.load(ordering: .relaxed)
         if callbacks != lastCallbackCount {
             lastCallbackCount = callbacks
-            lastCallbackAt = .now
+            lastCallbackAt = now
         }
         let issue: String?
         if active.map(Set.init) != Set(devices.map(\.object)) {
@@ -218,13 +265,32 @@ private final class BridgeSession {
             issue = "The Mac changed the speaker sample rate. Select your outputs and start again."
         } else if renderer.fault.load(ordering: .relaxed) != 0 {
             issue = "The Mac changed the speaker buffer layout. Select your outputs and start again."
-        } else if ContinuousClock.now - lastCallbackAt > .seconds(4) {
+        } else if now - lastCallbackAt > .seconds(4) {
             issue = "The Mac stopped sending audio buffers. Reconnect your outputs and try again."
         } else {
             issue = nil
         }
         let peak = Float(bitPattern: renderer.level.load(ordering: .relaxed))
-        return BridgeStatus(inputLevel: Double(peak), issue: issue)
+        var outputs: [String: SpeakerSignal] = [:]
+        for (index, device) in renderDevices.enumerated() {
+            let probe = renderer.outputProbes[index]
+            let cycles = probe.cycles.load(ordering: .relaxed)
+            if cycles != speakerActivity[index].cycles {
+                speakerActivity[index].cycles = cycles
+                speakerActivity[index].lastBufferedAt = now
+            }
+            let buffers: SpeakerSignal.BufferState
+            if let last = speakerActivity[index].lastBufferedAt, now - last < .seconds(2) {
+                buffers = .available
+            } else if now - startedAt < .seconds(2) {
+                buffers = .starting
+            } else {
+                buffers = .missing
+            }
+            let level = Float(bitPattern: probe.level.load(ordering: .relaxed))
+            outputs[device.output.id] = SpeakerSignal(buffers: buffers, level: buffers == .available ? Double(level) : 0)
+        }
+        return BridgeStatus(inputLevel: Double(peak), issue: issue, outputs: outputs)
     }
 
 }

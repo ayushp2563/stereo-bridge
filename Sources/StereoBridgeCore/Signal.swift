@@ -119,10 +119,12 @@ final class SignalMixer {
         history.deallocate()
     }
 
-    func beginBlock() {
-        for route in routes {
+    func beginBlock(soloSpeaker: Int? = nil) {
+        for (index, route) in routes.enumerated() {
             route.previous = route.current
-            route.current = Route(route.settings.load(ordering: .relaxed), sampleRate: sampleRate)
+            let settings = route.settings.load(ordering: .relaxed)
+            let effective = soloSpeaker == nil || soloSpeaker == index ? settings : settings & 0xFFFF_FFFF_0000_0000
+            route.current = Route(effective, sampleRate: sampleRate)
         }
     }
 

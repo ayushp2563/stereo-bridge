@@ -78,6 +78,22 @@ import Testing
     #expect(mixer.sample(speaker: 0, channel: 0, count: 2, offset: 1, blockFrames: 2) == 0)
 }
 
+@Test func soloMutesOtherSpeakersAndRestoresTheirSettings() {
+    let mixer = SignalMixer(sampleRate: 48_000, settings: [
+        .init(channel: .left, volume: 0.5), .init(channel: .right, volume: 0.75)
+    ], maximumBlockFrames: 1)
+    mixer.beginBlock(soloSpeaker: 1)
+    mixer.write(StereoFrame(left: 0.5, right: -0.5), at: 0)
+    #expect(mixer.sample(speaker: 0, channel: 0, count: 1, offset: 0, blockFrames: 1) == 0)
+    #expect(mixer.sample(speaker: 1, channel: 0, count: 1, offset: 0, blockFrames: 1) == -0.375)
+    mixer.endBlock(frames: 1)
+
+    mixer.beginBlock()
+    mixer.write(StereoFrame(left: 0.5, right: -0.5), at: 0)
+    #expect(mixer.sample(speaker: 0, channel: 0, count: 1, offset: 0, blockFrames: 1) == 0.25)
+    #expect(mixer.sample(speaker: 1, channel: 0, count: 1, offset: 0, blockFrames: 1) == -0.375)
+}
+
 @Test func calibrationToneAlternatesWithQuietGaps() {
     let mixer = SignalMixer(sampleRate: 8_000, settings: [], maximumBlockFrames: 1)
     var left: Float = 0
@@ -139,6 +155,10 @@ import Testing
     #expect(Array(UnsafeBufferPointer(start: destinations[2], count: 2)) == [0.2, -0.4])
     #expect(destinations[3][0] == 0.5)
     #expect(abs(destinations[3][1] - 0.1) < 0.0001)
+    let peaks = render.outputProbes.map { Float(bitPattern: $0.level.load(ordering: .relaxed)) }
+    #expect(peaks == [0.8, 0.4, 0.5])
+    let counts = render.outputProbes.map { $0.cycles.load(ordering: .relaxed) }
+    #expect(counts == [1, 1, 1])
 
     // An unexpected Core Audio layout fails silent instead of swapping channels.
     output[2].mNumberChannels = 2
@@ -221,6 +241,8 @@ private func float(_ channels: Int) -> PCMBuffer {
     #expect(primary == [0.625, 0.75, 0.84375, 0.9375])
     let fault = render.fault.load(ordering: .relaxed)
     #expect(fault == 0)
+    let counts = render.outputProbes.map { $0.cycles.load(ordering: .relaxed) }
+    #expect(counts == [2, 1])
 }
 
 private func pcmFormat(bytes: Int, bits: Int, channels: Int, high: Bool = false) -> AudioStreamBasicDescription {

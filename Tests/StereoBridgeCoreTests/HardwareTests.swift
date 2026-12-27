@@ -26,6 +26,10 @@ import Testing
         let status = try #require(bridge.status())
         #expect(status.issue == nil)
         #expect(status.inputLevel > 0.1)
+        let speaker = try #require(status.outputs[output.id])
+        #expect(speaker.buffers == .available)
+        #expect(speaker.level > 0.01)
+        #expect(speaker.level < 0.03)
         bridge.stop()
         #expect(bridge.status() == nil)
     }

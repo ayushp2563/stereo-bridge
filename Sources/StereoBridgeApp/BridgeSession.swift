@@ -17,6 +17,8 @@ final class BridgeSession {
     private(set) var discoveryError: String?
     private(set) var failure: Failure?
     private(set) var inputLevel = 0.0
+    private(set) var signals: [String: SpeakerSignal] = [:]
+    private(set) var soloID: String?
 
     private static let settingsKey = "stereoBridge.speakerSettings.v1"
     private let bridge = AudioBridge()
@@ -35,6 +37,7 @@ final class BridgeSession {
 
     var isRunning: Bool { !activeOutputs.isEmpty }
     var canStart: Bool { !isRunning && !selectedIDs.isEmpty && discoveryError == nil }
+    var hasAddedDelay: Bool { selectedIDs.contains { settings(for: $0).delayMilliseconds != 0 } }
 
     // Keep an active output visible if it drops off the device list mid-session.
     var visibleOutputs: [AudioOutput] {
@@ -64,6 +67,16 @@ final class BridgeSession {
 
     func settings(for id: String) -> SpeakerSettings {
         speakerSettings[id] ?? SpeakerSettings()
+    }
+
+    func toggleSolo(_ id: String) {
+        guard activeOutputs.count > 1, activeOutputs.contains(where: { $0.id == id }), isConnected(id) else { return }
+        soloID = soloID == id ? nil : id
+        bridge.setSolo(outputID: soloID)
+    }
+
+    func resetDelays() {
+        for id in selectedIDs { set(0, for: \.delayMilliseconds, on: id) }
     }
 
     func set<Value>(_ value: Value, for keyPath: WritableKeyPath<SpeakerSettings, Value>, on id: String) {
@@ -130,6 +143,7 @@ final class BridgeSession {
         }
         let level = current.inputLevel.isFinite ? min(max(current.inputLevel, 0), 1) : 0
         if inputLevel != level { inputLevel = level }
+        if signals != current.outputs { signals = current.outputs }
     }
 
     func stop() {
@@ -137,6 +151,8 @@ final class BridgeSession {
         bridge.stop()
         activeOutputs = []
         inputLevel = 0
+        signals = [:]
+        soloID = nil
         pruneSelection()
     }
 
