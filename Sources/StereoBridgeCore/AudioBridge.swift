@@ -86,11 +86,9 @@ public final class AudioBridge {
                   let name = try? HAL.value(object, kAudioObjectPropertyName, "" as CFString),
                   let uid = try? HAL.value(object, kAudioDevicePropertyDeviceUID, "" as CFString) else { return nil }
             let bluetooth = transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
-            let rate = try? HAL.value(object, kAudioDevicePropertyNominalSampleRate, 0.0)
-            let sampleRate = rate.flatMap { (8_000...192_000).contains($0) ? Int($0.rounded()) : nil }
             return Device(object: object, output: AudioOutput(id: uid as String, name: name as String,
                                                               isBluetooth: bluetooth, channelCount: channels,
-                                                              sampleRate: sampleRate))
+                                                              sampleRate: HAL.playbackSampleRate(object)))
         }
     }
 }

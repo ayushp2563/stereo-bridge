@@ -95,6 +95,20 @@ enum HAL {
         return buffers
     }
 
+    static func playbackSampleRate(_ device: AudioObjectID) -> Int? {
+        // Prefer the hardware stream descriptor; a device's aggregate or
+        // nominal clock rate can differ from the rate on the playback link.
+        if let streams = try? ids(device, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput),
+           let stream = streams.first,
+           let format = try? value(stream, kAudioStreamPropertyPhysicalFormat, AudioStreamBasicDescription()),
+           (8_000...192_000).contains(format.mSampleRate) {
+            return Int(format.mSampleRate.rounded())
+        }
+        guard let rate = try? value(device, kAudioDevicePropertyNominalSampleRate, 0.0),
+              (8_000...192_000).contains(rate) else { return nil }
+        return Int(rate.rounded())
+    }
+
     static func useOnlyTapInputs(_ id: AudioObjectID, proc: AudioDeviceIOProcID,
                                  streamCount: Int, tapStreams: Int) throws {
         guard streamCount > tapStreams else { return }

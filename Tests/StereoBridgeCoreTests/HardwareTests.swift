@@ -14,6 +14,9 @@ import Testing
     // This test plays the calibration tone to the named output.
     let name = try #require(ProcessInfo.processInfo.environment["STEREO_BRIDGE_TEST_OUTPUT"])
     let output = try #require(AudioBridge.outputs().first { $0.name == name })
+    if let expectedRate = ProcessInfo.processInfo.environment["STEREO_BRIDGE_TEST_RATE"].flatMap(Int.init) {
+        #expect(output.sampleRate == expectedRate)
+    }
     let bridge = AudioBridge()
     defer { bridge.stop() }
 
