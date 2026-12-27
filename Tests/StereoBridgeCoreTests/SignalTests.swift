@@ -101,16 +101,16 @@ import Testing
 
 @Test func mirroredAggregateIsRejected() {
     #expect(throws: AudioFailure.self) {
-        try RenderBlock(rate: 48_000, tapBuffers: [2], totalInputBuffers: 1,
-                        speakerChannels: [2, 2], outputBuffers: [2], settings: [.init(), .init()])
+        try RenderBlock(rate: 48_000, tapBuffers: [float(2)], totalInputBuffers: 1,
+                        speakerChannels: [2, 2], outputBuffers: [float(2)], settings: [.init(), .init()])
     }
 }
 
 @Test func threeIndependentOutputsReceiveDistinctMixes() throws {
     // Simulate a duplex aggregate with a hardware-input buffer ahead of the tap
     // and two planar mono buffers backing the second stereo output.
-    let render = try RenderBlock(rate: 48_000, tapBuffers: [2], totalInputBuffers: 2,
-                                 speakerChannels: [2, 2, 1], outputBuffers: [2, 1, 1, 1],
+    let render = try RenderBlock(rate: 48_000, tapBuffers: [float(2)], totalInputBuffers: 2,
+                                 speakerChannels: [2, 2, 1], outputBuffers: [2, 1, 1, 1].map(float),
                                  settings: [.init(channel: .left), .init(channel: .right), .init()])
     let input = AudioBufferList.allocate(maximumBuffers: 2)
     let output = AudioBufferList.allocate(maximumBuffers: 4)
@@ -146,4 +146,89 @@ import Testing
     let didFault = render.fault.load(ordering: .relaxed)
     #expect(didFault != 0)
     #expect(Array(UnsafeBufferPointer(start: destinations[0], count: 4)) == [0, 0, 0, 0])
+}
+
+private func float(_ channels: Int) -> PCMBuffer {
+    PCMBuffer(channels: channels, pcm: .float32)
+}
+
+@Test func integerPCMClampsFullScaleAndPreservesSign() throws {
+    for (bytes, bits, high) in [(2, 16, false), (3, 24, false), (4, 24, false), (4, 24, true), (4, 32, false)] {
+        let pcm = try #require(PCM(pcmFormat(bytes: bytes, bits: bits, channels: 1, high: high)))
+        #expect(pcm.bytes == bytes)
+        let data = UnsafeMutableRawPointer.allocate(byteCount: 3 * bytes, alignment: 8)
+        defer { data.deallocate() }
+        pcm.write(-1, to: data, at: 0)
+        pcm.write(0.25, to: data, at: 1)
+        pcm.write(1, to: data, at: 2)
+        #expect(pcm.read(data, at: 0) == -1)
+        #expect(pcm.read(data, at: 1) == 0.25)
+        #expect(pcm.read(data, at: 2) > 0.999)
+        if bytes == 2 { #expect(data.load(fromByteOffset: 4, as: Int16.self) == Int16.max) }
+        if high { #expect(data.load(as: Int32.self) == Int32.min) }
+    }
+}
+
+@Test func commonSampleRatesCoverTheSameTenMillisecondCycle() {
+    for (from, to) in [(480, 441), (441, 480)] {
+        let positions = (0..<from).map { CyclePosition($0, from: from, to: to) }
+        #expect(positions.allSatisfy { $0.lower >= -1 && $0.upper < to })
+        #expect(positions.last?.lower == to - 1)
+        #expect(positions.last?.fraction == 0)
+    }
+}
+
+@Test func mismatchedTapAndSpeakerFramesAreResampledAndKeepTheirChannels() throws {
+    let int16 = try #require(PCM(pcmFormat(bytes: 2, bits: 16, channels: 2)))
+    let render = try RenderBlock(
+        rate: 48_000, tapBuffers: [PCMBuffer(channels: 2, pcm: int16)], totalInputBuffers: 1,
+        speakerChannels: [1, 2], outputBuffers: [float(1), PCMBuffer(channels: 2, pcm: int16)],
+        settings: [.init(channel: .left), .init(channel: .right)]
+    )
+    let input = AudioBufferList.allocate(maximumBuffers: 1)
+    let output = AudioBufferList.allocate(maximumBuffers: 2)
+    defer {
+        free(input.unsafeMutablePointer)
+        free(output.unsafeMutablePointer)
+    }
+    var stereo: [Int16] = [8_192, -8_192, 16_384, -16_384]
+    var primary = [Float](repeating: 0, count: 4)
+    var secondary = [Int16](repeating: 0, count: 6)
+    stereo.withUnsafeMutableBytes { source in
+        primary.withUnsafeMutableBytes { first in
+            secondary.withUnsafeMutableBytes { second in
+                input[0] = AudioBuffer(mNumberChannels: 2, mDataByteSize: 8, mData: source.baseAddress)
+                output[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: 16, mData: first.baseAddress)
+                output[1] = AudioBuffer(mNumberChannels: 2, mDataByteSize: 12, mData: second.baseAddress)
+                render.render(input: UnsafePointer(input.unsafeMutablePointer), output: output.unsafeMutablePointer)
+            }
+        }
+    }
+    #expect(primary == [0.125, 0.25, 0.375, 0.5])
+    #expect(secondary == [-5461, -5461, -10923, -10923, -16384, -16384])
+
+    // On the next callback the first interpolated sample uses the previous
+    // block's last sample, rather than adding a discontinuity at the boundary.
+    stereo = [24_576, -24_576, 30_720, -30_720]
+    stereo.withUnsafeMutableBytes { source in
+        primary.withUnsafeMutableBytes { first in
+            input[0].mData = source.baseAddress
+            output[0].mData = first.baseAddress
+            output[1].mData = nil
+            render.render(input: UnsafePointer(input.unsafeMutablePointer), output: output.unsafeMutablePointer)
+        }
+    }
+    #expect(primary == [0.625, 0.75, 0.84375, 0.9375])
+    let fault = render.fault.load(ordering: .relaxed)
+    #expect(fault == 0)
+}
+
+private func pcmFormat(bytes: Int, bits: Int, channels: Int, high: Bool = false) -> AudioStreamBasicDescription {
+    AudioStreamBasicDescription(
+        mSampleRate: 44_100, mFormatID: kAudioFormatLinearPCM,
+        mFormatFlags: kAudioFormatFlagIsSignedInteger | (high ? kAudioFormatFlagIsAlignedHigh : 0),
+        mBytesPerPacket: UInt32(bytes * channels), mFramesPerPacket: 1,
+        mBytesPerFrame: UInt32(bytes * channels), mChannelsPerFrame: UInt32(channels),
+        mBitsPerChannel: UInt32(bits), mReserved: 0
+    )
 }

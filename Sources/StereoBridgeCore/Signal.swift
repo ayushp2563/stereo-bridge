@@ -27,6 +27,31 @@ public struct SpeakerSettings: Codable, Equatable, Sendable {
 struct StereoFrame: Equatable {
     var left: Float = 0
     var right: Float = 0
+
+    func interpolated(to next: StereoFrame, fraction: Float) -> StereoFrame {
+        let remaining = 1 - fraction
+        return StereoFrame(
+            left: left * remaining + next.left * fraction,
+            right: right * remaining + next.right * fraction
+        )
+    }
+}
+
+// Streams share an aggregate I/O period, but can have different frame counts
+// in that period. Align the last frame of each buffer and carry the preceding
+// sample over the boundary for interpolation (no look-ahead into the next I/O).
+struct CyclePosition {
+    let lower: Int
+    let upper: Int
+    let fraction: Float
+
+    init(_ frame: Int, from frames: Int, to count: Int) {
+        let numerator = (frame + 1) * count
+        lower = numerator / frames - 1
+        let remainder = numerator % frames
+        upper = remainder == 0 ? lower : lower + 1
+        fraction = Float(remainder) / Float(frames)
+    }
 }
 
 func meterPeak(previous: Float, blockPeak: Float, frames: Int, sampleRate: Double) -> Float {
@@ -83,7 +108,7 @@ final class SignalMixer {
     init(sampleRate: Double, settings: [SpeakerSettings], maximumBlockFrames: Int) {
         self.sampleRate = sampleRate
         routes = settings.map { RouteSlot($0, sampleRate: sampleRate) }
-        capacity = Int(ceil(sampleRate * 0.5)) + maximumBlockFrames + 1
+        capacity = Int(ceil(sampleRate * 0.5)) + maximumBlockFrames + 2
         history = .allocate(capacity: capacity)
         history.initialize(repeating: StereoFrame(), count: capacity)
         tonePeriod = Int((sampleRate * 2).rounded())
@@ -121,15 +146,20 @@ final class SignalMixer {
     }
 
     func sample(speaker: Int, channel: Int, count: Int, offset: Int, blockFrames: Int) -> Float {
+        sample(speaker: speaker, channel: channel, count: count,
+               position: CyclePosition(offset, from: blockFrames, to: blockFrames), blockFrames: blockFrames)
+    }
+
+    func sample(speaker: Int, channel: Int, count: Int, position: CyclePosition, blockFrames: Int) -> Float {
         let route = routes[speaker]
         let rampFrames = min(blockFrames, 128)
         let current = route.current
-        let updatedValue = current.sample(frame(offset - current.delay), channel: channel, count: count)
-        if offset >= rampFrames || route.previous == current { return updatedValue }
+        let updatedValue = current.sample(frame(position, delay: current.delay), channel: channel, count: count)
+        if position.lower >= rampFrames || route.previous == current { return updatedValue }
 
         let previous = route.previous
-        let oldValue = previous.sample(frame(offset - previous.delay), channel: channel, count: count)
-        let mix = Float(offset + 1) / Float(rampFrames)
+        let oldValue = previous.sample(frame(position, delay: previous.delay), channel: channel, count: count)
+        let mix = min(1, (Float(position.lower + 1) + position.fraction) / Float(rampFrames))
         return oldValue + (updatedValue - oldValue) * mix
     }
 
@@ -139,5 +169,11 @@ final class SignalMixer {
 
     private func frame(_ offset: Int) -> StereoFrame {
         history[(cursor + offset + capacity) % capacity]
+    }
+
+    private func frame(_ position: CyclePosition, delay: Int) -> StereoFrame {
+        let lower = frame(position.lower - delay)
+        if position.fraction == 0 { return lower }
+        return lower.interpolated(to: frame(position.upper - delay), fraction: position.fraction)
     }
 }

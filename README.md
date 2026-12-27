@@ -23,6 +23,10 @@ Use the packaged `.app` rather than `swift run`: its bundle includes the purpose
 
 Spotify and YouTube AirPlay playback and simultaneous streaming to the three physical speakers are hardware checks for the target Mac and iPhone. The test-tone mode does not depend on AirPlay or the system-audio permission. If the test tone works but the live meter stays silent, first play media directly on the Mac, then check AirPlay using the iPhone's Music or Podcasts app before trying the original source. See [Apple’s AirPlay Receiver setup](https://support.apple.com/guide/iphone/stream-video-and-audio-from-your-iphone-iphd668e80e6/ios).
 
+### Playing from a Mac browser
+
+If YouTube Music is already playing in Brave (or another Mac browser), use **Mac Audio / AirPlay**. You don’t need an iPhone or AirPlay for this. If Start fails, try **Test Tone** with the same enabled speakers. If that also fails, try one speaker at a time, then add the others; this helps distinguish an incompatible individual route from a limit on simultaneous Bluetooth connections. Copy the full error, including the format details if shown.
+
 ## Limits
 
 - The Mac must expose a separate mono or stereo device for each independently controlled speaker. Pairing alone does not guarantee simultaneous playback. If a third output does not start reliably, test two outputs first.
@@ -38,4 +42,4 @@ STEREO_BRIDGE_TEST_OUTPUT='BlackHole 2ch' swift test
 
 The second command opts into a Core Audio smoke test that opens the named output and plays the test tone. You can substitute an output name on your Mac. Tests exercise routing, mono mixdown, delay, live control transitions, and rejection of an unexpected or mirrored aggregate channel layout.
 
-The bridge uses a private [Core Audio process tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) to capture the stereo mix while excluding its own output. A private aggregate device exposes separate hardware channels and supplies one render callback. No virtual audio driver, kernel extension, or change to the Mac’s default output is needed.
+The bridge uses a private [Core Audio process tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) to capture the stereo mix while excluding its own output. A private aggregate device exposes separate hardware channels and supplies one render callback. The bridge handles floating-point and signed-integer PCM and interpolates if the device or tap returns a different frame count within the same I/O cycle. It doesn't change your devices' sample rates, install a virtual driver, or change the Mac’s default output.

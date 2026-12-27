@@ -10,19 +10,20 @@ final class RenderBlock: @unchecked Sendable {
     let fault = Atomic<Int>(0)
     let callbacks = Atomic<UInt64>(0)
     private let usesTap: Bool
-    private let tapBuffers: [Int]
+    private let tapBuffers: [PCMBuffer]
     private let totalInputBuffers: Int
     private let bufferMap: [OutputBuffer]
+    private var previousInput = StereoFrame()
     private static let maximumFrames = 16_384
 
     private struct OutputBuffer {
         let speaker: Int
         let firstChannel: Int
-        let bufferChannels: Int
+        let format: PCMBuffer
         let speakerChannels: Int
     }
 
-    init(rate: Double, tapBuffers: [Int], totalInputBuffers: Int, speakerChannels: [Int], outputBuffers: [Int],
+    init(rate: Double, tapBuffers: [PCMBuffer], totalInputBuffers: Int, speakerChannels: [Int], outputBuffers: [PCMBuffer],
          settings: [SpeakerSettings]) throws {
         usesTap = !tapBuffers.isEmpty
         self.tapBuffers = tapBuffers
@@ -31,12 +32,13 @@ final class RenderBlock: @unchecked Sendable {
 
         var index = 0
         var firstChannel = 0
-        bufferMap = try outputBuffers.map { channels in
+        bufferMap = try outputBuffers.map { format in
+            let channels = format.channels
             guard index < speakerChannels.count, channels > 0,
                   firstChannel + channels <= speakerChannels[index] else {
                 throw AudioFailure("macOS did not expose separate channels for the selected outputs.")
             }
-            let result = OutputBuffer(speaker: index, firstChannel: firstChannel, bufferChannels: channels,
+            let result = OutputBuffer(speaker: index, firstChannel: firstChannel, format: format,
                                       speakerChannels: speakerChannels[index])
             firstChannel += channels
             if firstChannel == speakerChannels[index] {
@@ -63,58 +65,71 @@ final class RenderBlock: @unchecked Sendable {
         var frames = 0
         for index in outputs.indices {
             let buffer = outputs[index]
-            let channels = bufferMap[index].bufferChannels
-            let frameBytes = channels * MemoryLayout<Float>.stride
-            guard channels == Int(buffer.mNumberChannels),
+            let format = bufferMap[index].format
+            let frameBytes = format.channels * format.pcm.bytes
+            guard format.channels == Int(buffer.mNumberChannels),
                   Int(buffer.mDataByteSize).isMultiple(of: frameBytes) else {
                 fail(outputs, reason: 2)
                 return
             }
             let count = Int(buffer.mDataByteSize) / frameBytes
-            // Some devices occasionally provide a zero-sized or unavailable
-            // buffer (e.g. while priming or changing I/O scheduling). This
-            // is not a channel layout change; let the next valid block play.
-            guard count > 0, buffer.mData != nil else {
-                silence(outputs)
-                return
-            }
-            guard count <= Self.maximumFrames, index == 0 || count == frames else {
+            guard count <= Self.maximumFrames else {
                 fail(outputs, reason: 3)
                 return
             }
-            frames = count
+            if index == 0 { frames = count }
         }
-        guard frames > 0 else { return }
+        // The first stream follows the aggregate clock. Its size defines
+        // the timebase for tones, delay, and metering. It can be empty while
+        // Core Audio primes a link; other speakers resume on the next cycle.
+        guard frames > 0, outputs.contains(where: { $0.mData != nil && $0.mDataByteSize > 0 }) else {
+            silence(outputs)
+            return
+        }
         _ = callbacks.wrappingAdd(1, ordering: .relaxed)
 
         // Hardware inputs are disabled. The tap provides the trailing
         // interleaved stereo buffer (or two planar mono buffers).
-        var left: UnsafePointer<Float>?
-        var right: UnsafePointer<Float>?
-        var stride = 1
+        var left: UnsafeRawPointer?
+        var right: UnsafeRawPointer?
+        let stride = tapBuffers.count == 1 ? 2 : 1
+        let rightChannel = stride - 1
         var available = 0
         if usesTap {
             let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
             if inputs.count == totalInputBuffers {
                 let first = inputs[inputs.count - tapBuffers.count]
                 let last = inputs[inputs.count - 1]
-                if first.mNumberChannels == tapBuffers[0], last.mNumberChannels == tapBuffers[tapBuffers.count - 1] {
-                    stride = tapBuffers.count == 1 ? 2 : 1
-                    available = min(Int(first.mDataByteSize), Int(last.mDataByteSize)) / (4 * stride)
-                    left = first.mData.map { UnsafePointer($0.assumingMemoryBound(to: Float.self)) }
-                    right = last.mData.map { UnsafePointer($0.assumingMemoryBound(to: Float.self) + (stride - 1)) }
+                let firstFormat = tapBuffers[0]
+                let lastFormat = tapBuffers[tapBuffers.count - 1]
+                let firstFrameBytes = firstFormat.channels * firstFormat.pcm.bytes
+                let lastFrameBytes = lastFormat.channels * lastFormat.pcm.bytes
+                if first.mNumberChannels == firstFormat.channels, last.mNumberChannels == lastFormat.channels,
+                   Int(first.mDataByteSize).isMultiple(of: firstFrameBytes),
+                   Int(last.mDataByteSize).isMultiple(of: lastFrameBytes) {
+                    available = min(Int(first.mDataByteSize) / firstFrameBytes, Int(last.mDataByteSize) / lastFrameBytes)
+                    left = first.mData.map { UnsafeRawPointer($0) }
+                    right = last.mData.map { UnsafeRawPointer($0) }
                 }
             }
         }
 
+        let input: StereoInput?
+        if let left, let right, (1...Self.maximumFrames).contains(available) {
+            input = StereoInput(left: left, right: right, leftPCM: tapBuffers[0].pcm,
+                                rightPCM: tapBuffers[tapBuffers.count - 1].pcm, stride: stride,
+                                rightChannel: rightChannel, frames: available, previous: previousInput)
+        } else {
+            input = nil
+        }
         mixer.beginBlock()
         var peak: Float = 0
         for offset in 0..<frames {
             let signal: StereoFrame
             if !usesTap {
                 signal = mixer.testSignal()
-            } else if let left, let right, offset < available {
-                signal = StereoFrame(left: left[offset * stride], right: right[offset * stride])
+            } else if let input {
+                signal = input.sample(at: offset, outputFrames: frames)
             } else {
                 signal = StereoFrame()
             }
@@ -123,6 +138,7 @@ final class RenderBlock: @unchecked Sendable {
                 peak = max(peak, abs(signal.left), abs(signal.right))
             }
         }
+        previousInput = input?.frame(at: available - 1) ?? StereoFrame()
         let lastLevel = Float(bitPattern: level.load(ordering: .relaxed))
         let nextLevel = meterPeak(previous: lastLevel, blockPeak: peak, frames: frames, sampleRate: mixer.sampleRate)
         level.store(nextLevel.bitPattern, ordering: .relaxed)
@@ -130,13 +146,17 @@ final class RenderBlock: @unchecked Sendable {
         for index in outputs.indices {
             let buffer = outputs[index]
             let mapping = bufferMap[index]
-            let samples = buffer.mData!.assumingMemoryBound(to: Float.self)
-            for frame in 0..<frames {
-                for channel in 0..<mapping.bufferChannels {
-                    samples[frame * mapping.bufferChannels + channel] = mixer.sample(
+            guard let samples = buffer.mData else { continue }
+            let format = mapping.format
+            let outputFrames = Int(buffer.mDataByteSize) / (format.channels * format.pcm.bytes)
+            for frame in 0..<outputFrames {
+                let position = CyclePosition(frame, from: outputFrames, to: frames)
+                for channel in 0..<format.channels {
+                    let value = mixer.sample(
                         speaker: mapping.speaker, channel: mapping.firstChannel + channel,
-                        count: mapping.speakerChannels, offset: frame, blockFrames: frames
+                        count: mapping.speakerChannels, position: position, blockFrames: frames
                     )
+                    format.pcm.write(value, to: samples, at: frame * format.channels + channel)
                 }
             }
         }
@@ -152,5 +172,30 @@ final class RenderBlock: @unchecked Sendable {
         for output in outputs {
             if let data = output.mData { memset(data, 0, Int(output.mDataByteSize)) }
         }
+    }
+}
+
+private struct StereoInput {
+    let left: UnsafeRawPointer
+    let right: UnsafeRawPointer
+    let leftPCM: PCM
+    let rightPCM: PCM
+    let stride: Int
+    let rightChannel: Int
+    let frames: Int
+    let previous: StereoFrame
+
+    func sample(at index: Int, outputFrames: Int) -> StereoFrame {
+        let position = CyclePosition(index, from: outputFrames, to: frames)
+        let lower = frame(at: position.lower)
+        if position.fraction == 0 { return lower }
+        return lower.interpolated(to: frame(at: position.upper), fraction: position.fraction)
+    }
+
+    func frame(at index: Int) -> StereoFrame {
+        if index < 0 { return previous }
+        let l = leftPCM.read(left, at: index * stride)
+        let r = rightPCM.read(right, at: index * stride + rightChannel)
+        return StereoFrame(left: l.isFinite ? l : 0, right: r.isFinite ? r : 0)
     }
 }

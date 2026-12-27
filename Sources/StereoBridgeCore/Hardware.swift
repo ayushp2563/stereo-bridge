@@ -73,14 +73,26 @@ enum HAL {
         return object
     }
 
-    static func isFloatPCM(_ format: AudioStreamBasicDescription) -> Bool {
-        let planar = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
-        let storedChannels = planar ? 1 : format.mChannelsPerFrame
-        return format.mFormatID == kAudioFormatLinearPCM
-            && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
-            && format.mFormatFlags & kAudioFormatFlagIsBigEndian == 0
-            && format.mBitsPerChannel == 32
-            && format.mBytesPerFrame == 4 * storedChannels
+    static func pcmBuffers(_ streams: [AudioObjectID], label: (Int) -> String) throws -> [PCMBuffer] {
+        var channelOffset = 0
+        var buffers: [PCMBuffer] = []
+        for stream in streams {
+            let format = try value(stream, kAudioStreamPropertyVirtualFormat, AudioStreamBasicDescription())
+            let channels = Int(format.mChannelsPerFrame)
+            guard (1...2).contains(channels), let pcm = PCM(format) else {
+                let rate = format.mSampleRate.formatted(.number.precision(.fractionLength(0)))
+                let id = String(format.mFormatID, radix: 16)
+                let flags = String(format.mFormatFlags, radix: 16)
+                throw AudioFailure("\(label(channelOffset)) has an unsupported audio format: \(rate) Hz, \(format.mBitsPerChannel)-bit, \(channels) channel(s), format 0x\(id), flags 0x\(flags).")
+            }
+            if format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0 {
+                buffers += Array(repeating: PCMBuffer(channels: 1, pcm: pcm), count: channels)
+            } else {
+                buffers.append(PCMBuffer(channels: channels, pcm: pcm))
+            }
+            channelOffset += channels
+        }
+        return buffers
     }
 
     static func useOnlyTapInputs(_ id: AudioObjectID, proc: AudioDeviceIOProcID,

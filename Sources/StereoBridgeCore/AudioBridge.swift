@@ -151,21 +151,29 @@ private final class BridgeSession {
         guard (8_000...192_000).contains(rate) else { throw AudioFailure("The speaker sample rate is unsupported.") }
         let outputStreams = try HAL.ids(aggregate, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
         guard !outputStreams.isEmpty else { throw AudioFailure("No audio output streams are available.") }
-        try validate(outputStreams, expectedRate: rate)
+        let outputBuffers = try HAL.pcmBuffers(outputStreams) { offset in
+            var remaining = offset
+            for device in devices {
+                if remaining < device.output.channelCount { return device.output.name }
+                remaining -= device.output.channelCount
+            }
+            return "Output stream at channel \(offset + 1)"
+        }
+        guard outputBuffers.map(\.channels) == (try HAL.bufferChannels(aggregate, kAudioDevicePropertyScopeOutput)) else {
+            throw AudioFailure("Core Audio returned a different speaker buffer layout from its stream formats.")
+        }
         let inputStreams = try HAL.ids(aggregate, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput)
         let inputBuffers = try HAL.bufferChannels(aggregate, kAudioDevicePropertyScopeInput)
         let tapStreams = inputStreams.count - hardwareInputStreams
-        let tapBuffers: [Int]
+        let tapBuffers: [PCMBuffer]
         if source == .systemAudio {
             guard tapStreams > 0 else { throw AudioFailure("macOS did not provide a system audio stream.") }
-            try validate(Array(inputStreams.suffix(tapStreams)), expectedRate: rate)
-            // All subdevice inputs precede the tap. Check their count and the
-            // expected stereo shape before enabling any input for this IOProc.
-            guard inputBuffers.count == inputStreams.count else {
-                throw AudioFailure("The selected outputs have an unsupported input layout.")
-            }
-            tapBuffers = Array(inputBuffers.suffix(tapStreams))
-            guard tapBuffers == [2] || tapBuffers == [1, 1] else {
+            tapBuffers = try HAL.pcmBuffers(Array(inputStreams.suffix(tapStreams))) { _ in "Mac system audio" }
+            let tapChannels = tapBuffers.map(\.channels)
+            // Hardware inputs precede the tap. Stream usage takes stream IDs,
+            // which aren't necessarily one-to-one with planar PCM buffers.
+            guard (tapChannels == [2] || tapChannels == [1, 1]),
+                  Array(inputBuffers.suffix(tapBuffers.count)) == tapChannels else {
                 throw AudioFailure("macOS did not provide stereo PCM system audio.")
             }
         } else {
@@ -174,7 +182,7 @@ private final class BridgeSession {
 
         let renderer = try RenderBlock(rate: rate, tapBuffers: tapBuffers, totalInputBuffers: inputBuffers.count,
                                        speakerChannels: devices.map(\.output.channelCount),
-                                       outputBuffers: HAL.bufferChannels(aggregate, kAudioDevicePropertyScopeOutput),
+                                       outputBuffers: outputBuffers,
                                        settings: settings)
         self.renderer = renderer
         let queue = DispatchQueue(label: "com.stereobridge.mac.audio", qos: .userInteractive)
@@ -182,7 +190,8 @@ private final class BridgeSession {
             renderer.render(input: input, output: output)
         }, "Could not open the speaker audio streams")
         guard let proc else { throw AudioFailure("macOS did not open an audio callback.") }
-        try HAL.useOnlyTapInputs(aggregate, proc: proc, streamCount: inputStreams.count, tapStreams: tapBuffers.count)
+        try HAL.useOnlyTapInputs(aggregate, proc: proc, streamCount: inputStreams.count,
+                                 tapStreams: source == .systemAudio ? tapStreams : 0)
         try HAL.check(AudioDeviceStart(aggregate, proc), "Could not start playback. Check the speaker connections and audio permissions")
         didStart = true
         lastCallbackAt = .now
@@ -218,12 +227,4 @@ private final class BridgeSession {
         return BridgeStatus(inputLevel: Double(peak), issue: issue)
     }
 
-    private func validate(_ streams: [AudioObjectID], expectedRate: Double) throws {
-        for stream in streams {
-            let format = try HAL.value(stream, kAudioStreamPropertyVirtualFormat, AudioStreamBasicDescription())
-            guard HAL.isFloatPCM(format), abs(format.mSampleRate - expectedRate) < 1 else {
-                throw AudioFailure("A device has an incompatible sample format or rate. Try a different output or align sample rates in Audio MIDI Setup.")
-            }
-        }
-    }
 }
