@@ -124,8 +124,8 @@ final class RenderBlock: @unchecked Sendable {
             }
         }
         let lastLevel = Float(bitPattern: level.load(ordering: .relaxed))
-        // Slow decay makes a transient visible at the UI's polling rate.
-        level.store(max(min(peak, 1), lastLevel * 0.995).bitPattern, ordering: .relaxed)
+        let nextLevel = meterPeak(previous: lastLevel, blockPeak: peak, frames: frames, sampleRate: mixer.sampleRate)
+        level.store(nextLevel.bitPattern, ordering: .relaxed)
 
         for index in outputs.indices {
             let buffer = outputs[index]

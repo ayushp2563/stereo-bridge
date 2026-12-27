@@ -29,6 +29,13 @@ struct StereoFrame: Equatable {
     var right: Float = 0
 }
 
+func meterPeak(previous: Float, blockPeak: Float, frames: Int, sampleRate: Double) -> Float {
+    // A fixed time constant keeps the meter responsive even when Core Audio
+    // supplies large buffers. About 1.3 seconds to decay from full scale to 0.5%.
+    let decay = Float(exp(-Double(frames) / (sampleRate * 0.25)))
+    return max(min(blockPeak, 1), previous * decay)
+}
+
 struct Route: Equatable {
     let mode: UInt64
     let gain: Float

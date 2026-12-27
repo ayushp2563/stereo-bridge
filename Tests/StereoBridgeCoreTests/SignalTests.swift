@@ -28,6 +28,18 @@ import Testing
     #expect(muted.delay == 0)
 }
 
+@Test func meterReleaseUsesElapsedTimeRatherThanCallbackCount() {
+    let rate = 48_000.0
+    let oneBlock = meterPeak(previous: 1, blockPeak: 0, frames: 72_000, sampleRate: rate)
+    var manyBlocks: Float = 1
+    for _ in 0..<150 {
+        manyBlocks = meterPeak(previous: manyBlocks, blockPeak: 0, frames: 480, sampleRate: rate)
+    }
+    #expect(oneBlock < 0.005)
+    #expect(abs(oneBlock - manyBlocks) < 0.00001)
+    #expect(meterPeak(previous: 0, blockPeak: 0.2, frames: 480, sampleRate: rate) == 0.2)
+}
+
 @Test func delayCrossesRenderBlocksWithoutAffectingOtherSpeakers() {
     let mixer = SignalMixer(sampleRate: 1_000, settings: [
         SpeakerSettings(channel: .left),
