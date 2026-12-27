@@ -19,16 +19,18 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.2.0</string>
+    <string>1.0.0</string>
     <key>CFBundleVersion</key>
-    <string>6</string>
+    <string>7</string>
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.music</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>Auto Sync listens to test chirps from your speakers to measure their delay. Recordings stay in memory and are discarded after each measurement.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Stereo Bridge captures audio playing on this Mac, including incoming AirPlay, to send it to the outputs you select.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Auto Sync listens to test chirps from your speakers to measure their delay. Recordings stay in memory and are discarded after each measurement.</string>
 </dict>
 </plist>

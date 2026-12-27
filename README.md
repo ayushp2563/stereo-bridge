@@ -11,7 +11,7 @@ Requires macOS 15 or later. To build from source, install Xcode 16 or newer (or 
 open "dist/Stereo Bridge.app"
 ```
 
-Use the packaged `.app` rather than `swift run`: its bundle includes the purpose string needed for macOS system-audio permission. Pass `--universal` to `build-app.sh` to build for Apple silicon and Intel together. The script signs locally for development; it does not notarize the app for distribution.
+Use the packaged `.app` rather than `swift run`: its bundle includes the purpose string needed for macOS system-audio permission. Pass `--universal` to `build-app.sh` to build for Apple silicon and Intel together. The script signs locally for development. To publish on a website or the Mac App Store, see [Publishing](Packaging/PUBLISHING.md).
 
 ## Connect your speakers
 
@@ -41,7 +41,7 @@ If no speaker is on Center, dialogue stays in the other speakers. With Movie Sur
 
 ### Auto Sync
 
-Auto Sync mutes your audio for a few seconds, plays chirps through each speaker in turn, and times them with the Mac's built-in microphone. It then delays the faster speakers to match the slowest one. Allow the microphone when macOS asks. Recordings stay in memory and are discarded after each measurement.
+Auto Sync mutes your audio for a few seconds, plays chirps through each speaker in turn, and times them with the Mac's built-in microphone. It then delays the faster speakers to match the slowest one. Allow the microphone when macOS asks. Recordings stay in memory and are discarded after each measurement. macOS may also ask for the microphone at Start if a selected output has its own input, such as a USB audio interface. The app turns that input off.
 
 - Run it again after you reconnect or move a speaker, because Bluetooth delay can change. **Run Auto Sync every time the bridge starts** does this for you.
 - If it reports that a speaker was not heard, turn that speaker up, move the Mac closer, and keep the room quiet. If it reports an unsteady delay, reconnect that speaker; a fixed delay can't correct one that keeps changing.

@@ -1,0 +1,116 @@
+:root {
+  color-scheme: light dark;
+  --background: #f4f7f7;
+  --surface: #ffffff;
+  --text: #142438;
+  --muted: #52616f;
+  --line: #d9e2e3;
+  --link: #0f6a66;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0d1826;
+    --surface: #142438;
+    --text: #eef6f6;
+    --muted: #a9bac4;
+    --line: #26394c;
+    --link: #6fe3d3;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--text);
+  font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+a { color: var(--link); }
+
+nav, main, footer {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  align-items: center;
+  padding-block: 20px;
+}
+
+nav a { text-decoration: none; }
+nav .home {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-right: auto;
+  color: var(--text);
+  font-weight: 600;
+}
+nav img { width: 32px; height: 32px; }
+
+.hero {
+  margin: 12px 0 32px;
+  padding: 56px 40px;
+  border-radius: 24px;
+  background: linear-gradient(135deg, #142438, #174a4d);
+  color: #ffffff;
+}
+
+.hero h1 { margin: 0 0 12px; font-size: clamp(32px, 6vw, 48px); line-height: 1.1; }
+.hero p { max-width: 34em; margin: 0 0 28px; color: #d3e6e6; }
+.hero small { display: block; margin-top: 14px; color: #b3cccc; }
+
+.button {
+  display: inline-block;
+  padding: 12px 24px;
+  border-radius: 12px;
+  background: #7df0dd;
+  color: #0b2229;
+  font-weight: 600;
+  text-decoration: none;
+}
+.button:hover { background: #a4f7e9; }
+
+a:focus-visible { outline: 3px solid #53dbca; outline-offset: 3px; border-radius: 6px; }
+
+.screenshot {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+
+.features {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+  margin: 32px 0;
+}
+.features section {
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.features h2 { margin: 0 0 6px; font-size: 19px; }
+.features p { margin: 0; color: var(--muted); }
+
+article { padding-bottom: 24px; }
+article h1 { font-size: 36px; line-height: 1.2; }
+article h2 { margin-top: 36px; font-size: 22px; }
+
+footer {
+  margin-top: 40px;
+  padding-block: 24px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 15px;
+}
