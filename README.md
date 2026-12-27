@@ -1,3 +1,41 @@
-# New repo
+# Stereo Bridge
 
-This repo was created by a Cursor cloud agent.
+Stereo Bridge is a native Mac app that sends audio to speakers from different brands. Use the iPhone as the player, with AirPlay to the Mac, and let the Mac send separate **Left**, **Right**, or **Both** mixes to the speakers. Each output has its own volume and up to 500 ms of added delay.
+
+## Run it
+
+Requires macOS 15 or later. To build from source, install Xcode 16 or newer (or the matching command-line tools) and run:
+
+```sh
+./scripts/build-app.sh
+open "dist/Stereo Bridge.app"
+```
+
+Use the packaged `.app` rather than `swift run`: its bundle includes the purpose string needed for macOS system-audio permission. Pass `--universal` to `build-app.sh` to build for Apple silicon and Intel together. The script signs locally for development; it does not notarize the app for distribution.
+
+## Connect your speakers
+
+1. Pair the UE MEGABOOM and each Soundcore Select 4 Go **directly to the Mac** in System Settings → Bluetooth. If the Soundcores are already linked as a True Wireless Stereo pair, unlink them first to give each unit its own control. Confirm all three appear as connected sound outputs on the Mac.
+2. Select the connected speakers in Stereo Bridge. Try assigning the two Soundcores **Left** and **Right**, and the MEGABOOM **Both** for a quieter fill speaker. **Both** preserves stereo on a stereo endpoint and averages the channels on a mono endpoint. A speaker may also downmix stereo internally.
+3. Use **Test tone** and start the bridge. A low tone marks Left and a higher tone marks Right. If the two Soundcores have identical names, enable them one at a time to identify which output is which. For basic alignment, temporarily set two speakers to the same channel, listen for a doubled tone, and add delay to the earlier speaker until they sound closer together. Restore your channel assignments afterwards.
+4. On the Mac, enable **AirPlay Receiver** in System Settings → General → AirDrop & Handoff (or AirDrop & Continuity, depending on macOS). Keep the iPhone and Mac on the same Wi-Fi network. Play audio on the iPhone, select the Mac in the AirPlay picker, then start Stereo Bridge in **Mac audio / AirPlay** mode. In Spotify or YouTube, use the AirPlay picker from the iPhone’s Control Center if the app’s device picker doesn’t show the Mac.
+5. On first live playback, allow Stereo Bridge under System Settings → Privacy & Security → **Screen & System Audio Recording** (or **System Audio Recording Only**), then restart the bridge if prompted. The app forwards Mac system audio while running; it does not save it or send it to any online service. Stop the bridge to restore normal playback.
+
+Spotify and YouTube AirPlay playback and simultaneous streaming to the three physical speakers are hardware checks for the target Mac and iPhone. The test-tone mode does not depend on AirPlay or the system-audio permission. If the test tone works but the live meter stays silent, first play media directly on the Mac, then check AirPlay using the iPhone's Music or Podcasts app before trying the original source. See [Apple’s AirPlay Receiver setup](https://support.apple.com/guide/iphone/stream-video-and-audio-from-your-iphone-iphd668e80e6/ios).
+
+## Limits
+
+- The Mac must expose a separate mono or stereo device for each independently controlled speaker. Pairing alone does not guarantee simultaneous playback. If a third output does not start reliably, test two outputs first.
+- The app uses Core Audio drift compensation, but Bluetooth speakers introduce their own buffering. The delay sliders can hold back earlier speakers; they cannot speed up slower ones or guarantee perfect alignment after a reconnect. AirPlay and Bluetooth can also add noticeable video lip-sync delay.
+- When a route disconnects or changes format, reconnect it and restart the bridge. If macOS changes a Bluetooth speaker to a hands-free profile, close apps using the speaker’s microphone, select the Mac microphone as the input, and reconnect the speaker.
+
+## Development
+
+```sh
+swift test
+STEREO_BRIDGE_TEST_OUTPUT='BlackHole 2ch' swift test
+```
+
+The second command opts into a Core Audio smoke test that opens the named output and plays the test tone. You can substitute an output name on your Mac. Tests exercise routing, mono mixdown, delay, live control transitions, and rejection of an unexpected or mirrored aggregate channel layout.
+
+The bridge uses a private [Core Audio process tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) to capture the stereo mix while excluding its own output. A private aggregate device exposes separate hardware channels and supplies one render callback. No virtual audio driver, kernel extension, or change to the Mac’s default output is needed.

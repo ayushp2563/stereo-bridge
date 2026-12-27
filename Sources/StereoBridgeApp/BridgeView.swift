@@ -1,0 +1,469 @@
+import AppKit
+import Combine
+import StereoBridgeCore
+import SwiftUI
+
+struct BridgeView: View {
+    @State private var session = BridgeSession()
+
+    private let outputTimer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+    private let signalTimer = Timer.publish(every: 0.125, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                hero
+                sourceSection
+                outputsSection
+            }
+            .padding(24)
+            .frame(maxWidth: 850)
+            .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            TransportBar(session: session)
+        }
+        .frame(minWidth: 610, minHeight: 535)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear { session.refreshOutputs() }
+        .onDisappear { session.stop() }
+        .onReceive(outputTimer) { _ in session.refreshOutputs() }
+        .onReceive(signalTimer) { _ in session.pollStatus() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            session.stop()
+        }
+    }
+
+    private var hero: some View {
+        HStack(spacing: 17) {
+            Image(systemName: "waveform")
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundStyle(BridgePalette.mint)
+                .frame(width: 56, height: 56)
+                .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Stereo Bridge")
+                    .font(.system(size: 28, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("Play one audio source across separate speakers.")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.78))
+            }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.white)
+        .padding(20)
+        .background {
+            RoundedRectangle(cornerRadius: 18)
+                .fill(
+                    LinearGradient(
+                        colors: [BridgePalette.navy, BridgePalette.deepTeal],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    )
+                )
+        }
+    }
+
+    private var sourceSection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Source")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+
+            HStack(spacing: 10) {
+                SourceChoice(
+                    title: "Mac Audio / AirPlay",
+                    subtitle: "Capture audio playing on this Mac",
+                    icon: "airplay.audio",
+                    isSelected: session.source == .systemAudio
+                ) { session.chooseSource(.systemAudio) }
+                SourceChoice(
+                    title: "Test Tone",
+                    subtitle: "Alternate left and right",
+                    icon: "waveform",
+                    isSelected: session.source == .testTone
+                ) { session.chooseSource(.testTone) }
+            }
+            .disabled(session.isRunning)
+
+            if session.source == .systemAudio {
+                HStack(alignment: .top, spacing: 9) {
+                    Image(systemName: "iphone")
+                        .accessibilityHidden(true)
+                    Text(
+                        "For iPhone audio, turn on AirPlay Receiver under General → AirDrop & Handoff, "
+                            + "then choose this Mac in the iPhone’s AirPlay picker."
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 6)
+                    SettingsLink("AirPlay Settings", pane: "com.apple.AirDrop-Handoff-Settings.extension")
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            } else {
+                Label(
+                    "The tone switches sides automatically. Assign separate speakers to Left and Right to check their placement.",
+                    systemImage: "info.circle"
+                )
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var outputsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("Outputs")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Text("\(session.selectedIDs.count) selected")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.quaternary, in: Capsule())
+                Spacer()
+                SettingsLink("Bluetooth Settings", pane: "com.apple.BluetoothSettings")
+            }
+
+            Text("Pair and connect each Bluetooth speaker in System Settings, then enable it below.")
+                .foregroundStyle(.secondary)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let message = session.discoveryError {
+                Notice(title: "Couldn’t refresh outputs", message: message)
+            }
+
+            if session.visibleOutputs.isEmpty && session.discoveryError == nil {
+                VStack(spacing: 6) {
+                    Image(systemName: "speaker.wave.2")
+                        .font(.title2)
+                        .accessibilityHidden(true)
+                    Text("No connected outputs")
+                        .font(.headline)
+                    Text("Connected audio devices will appear here automatically.")
+                        .font(.callout)
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(22)
+                .background(.background, in: RoundedRectangle(cornerRadius: 12))
+            }
+
+            ForEach(session.visibleOutputs) { output in
+                OutputCard(output: output, session: session)
+            }
+        }
+    }
+}
+
+private struct SourceChoice: View {
+    let title: String
+    let subtitle: String
+    let icon: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .frame(width: 29)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.subheadline.weight(.semibold))
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background, in: RoundedRectangle(cornerRadius: 10))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(
+                        isSelected ? Color.accentColor : Color(nsColor: .separatorColor),
+                        lineWidth: isSelected ? 1.5 : 1
+                    )
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityHint(subtitle)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private struct OutputCard: View {
+    let output: AudioOutput
+    let session: BridgeSession
+
+    private var selected: Bool { session.selectedIDs.contains(output.id) }
+    private var connected: Bool { session.isConnected(output.id) }
+    private var settings: SpeakerSettings { session.settings(for: output.id) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 10) {
+                Image(systemName: output.isBluetooth ? "hifispeaker" : "speaker.wave.2")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(selected && connected ? Color.accentColor : Color.secondary)
+                    .frame(width: 32, height: 32)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(output.name)
+                        .font(.subheadline.weight(.semibold))
+                    Text(details)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+                Spacer()
+                Toggle(isOn: Binding(
+                    get: { selected },
+                    set: { session.select(output.id, enabled: $0) }
+                )) {
+                    Text("Enable \(output.name)")
+                }
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(session.isRunning || !connected)
+            }
+
+            Divider()
+            HStack(alignment: .top, spacing: 18) {
+                SettingColumn("Channel") {
+                    Picker("Channel for \(output.name)", selection: setting(\.channel)) {
+                        Text("Left").tag(SpeakerChannel.left)
+                        Text("Right").tag(SpeakerChannel.right)
+                        Text("Both").tag(SpeakerChannel.both)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                }
+                .frame(minWidth: 150)
+
+                SettingColumn("Volume", value: "\(Int((settings.volume * 100).rounded()))%") {
+                    Slider(value: setting(\.volume), in: 0...1, step: 0.01) {
+                        Text("Volume for \(output.name)")
+                    }
+                    .labelsHidden()
+                    .accessibilityValue("\(Int((settings.volume * 100).rounded())) percent")
+                }
+
+                SettingColumn("Added delay", value: "\(settings.delayMilliseconds) ms") {
+                    Slider(value: delay, in: 0...500, step: 1) {
+                        Text("Added delay for \(output.name)")
+                    }
+                    .labelsHidden()
+                    .accessibilityValue("\(settings.delayMilliseconds) milliseconds")
+                }
+            }
+            .controlSize(.small)
+            .disabled(!selected || !connected)
+        }
+        .padding(12)
+        .background(.background, in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(.quaternary)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var details: String {
+        guard connected else { return "Disconnected" }
+        let transport = output.isBluetooth ? "Bluetooth" : "Mac audio output"
+        let channels = output.channelCount == 1 ? "1 channel" : "\(output.channelCount) channels"
+        return "\(transport) · \(channels)"
+    }
+
+    private func setting<Value>(_ keyPath: WritableKeyPath<SpeakerSettings, Value>) -> Binding<Value> {
+        Binding(
+            get: { session.settings(for: output.id)[keyPath: keyPath] },
+            set: { session.set($0, for: keyPath, on: output.id) }
+        )
+    }
+
+    private var delay: Binding<Double> {
+        Binding(
+            get: { Double(settings.delayMilliseconds) },
+            set: { session.set(Int($0.rounded()), for: \.delayMilliseconds, on: output.id) }
+        )
+    }
+}
+
+private struct SettingColumn<Content: View>: View {
+    let title: String
+    let value: String?
+    let content: Content
+
+    init(_ title: String, value: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.value = value
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer(minLength: 4)
+                if let value {
+                    Text(value).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            .font(.caption.weight(.medium))
+            .accessibilityHidden(true)
+            content
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct TransportBar: View {
+    let session: BridgeSession
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if let failure = session.failure {
+                Notice(title: failure.title, message: failure.message)
+            } else if session.activeOutputs.contains(where: { !session.isConnected($0.id) }) {
+                Notice(
+                    title: "An active output disconnected",
+                    message: "Reconnect it in System Settings, then stop and start the bridge to route to it again."
+                )
+            }
+
+            HStack(spacing: 14) {
+                SignalMeter(level: session.inputLevel)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(statusTitle).font(.subheadline.weight(.semibold))
+                    Text(statusDetail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 8)
+                if session.isRunning {
+                    Button("Stop", systemImage: "stop.fill", action: session.stop)
+                        .buttonStyle(.bordered)
+                        .keyboardShortcut(".")
+                } else {
+                    Button("Start", systemImage: "play.fill", action: session.start)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!session.canStart)
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+            .controlSize(.large)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 13)
+        .frame(maxWidth: 850)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial)
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    private var statusTitle: String {
+        if session.isRunning {
+            return session.inputLevel >= SignalMeter.threshold ? "Signal detected" : "Waiting for audio"
+        }
+        return "Bridge stopped"
+    }
+
+    private var statusDetail: String {
+        if session.isRunning {
+            let count = session.activeOutputs.count
+            let destination = count == 1 ? "1 output" : "\(count) outputs"
+            return "\(destination) · Stop to change source or selected outputs."
+        }
+        if session.discoveryError != nil { return "Waiting for the audio device list to refresh." }
+        return session.selectedIDs.isEmpty ? "Enable an output to start." : "Ready to route to the selected outputs."
+    }
+}
+
+private struct SignalMeter: View {
+    let level: Double
+    static let threshold = 0.005
+    private static let segments = 12
+
+    var body: some View {
+        let lit = level < Self.threshold ? 0 : Int((level * Double(Self.segments)).rounded(.up))
+        HStack(spacing: 3) {
+            ForEach(0..<Self.segments, id: \.self) { segment in
+                Capsule()
+                    .fill(segment < lit ? Color.accentColor : Color.secondary.opacity(0.24))
+                    .frame(width: 4, height: 18)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Input signal level")
+        .accessibilityValue("\(Int((level * 100).rounded())) percent")
+    }
+}
+
+private struct Notice: View {
+    let title: String
+    let message: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Color.orange)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).fontWeight(.semibold)
+                Text(message)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(9)
+        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct SettingsLink: View {
+    let title: String
+    let pane: String
+    @Environment(\.openURL) private var openURL
+
+    init(_ title: String, pane: String) {
+        self.title = title
+        self.pane = pane
+    }
+
+    var body: some View {
+        Button(title, systemImage: "arrow.up.right") {
+            guard let url = URL(string: "x-apple.systempreferences:\(pane)") else { return }
+            openURL(url)
+        }
+        .buttonStyle(.link)
+        .font(.callout)
+        .fixedSize()
+    }
+}
+
+private enum BridgePalette {
+    static let navy = Color(red: 0.08, green: 0.14, blue: 0.22)
+    static let deepTeal = Color(red: 0.09, green: 0.29, blue: 0.30)
+    static let mint = Color(red: 0.51, green: 0.94, blue: 0.86)
+}
