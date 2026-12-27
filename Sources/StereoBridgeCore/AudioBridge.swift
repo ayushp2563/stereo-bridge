@@ -17,6 +17,12 @@ public struct BridgeStatus: Sendable {
     public let inputLevel: Double
     public let issue: String?
     public let outputs: [String: SpeakerSignal]
+    public let capturePath: MacAudioCapturePath?
+}
+
+public enum MacAudioCapturePath: Equatable, Sendable {
+    case currentOutput(String)
+    case allOutputs
 }
 
 public struct SpeakerSignal: Equatable, Sendable {
@@ -42,7 +48,7 @@ public final class AudioBridge {
         }
     }
 
-    public func start(source: BridgeSource, outputs: [(AudioOutput, SpeakerSettings)]) throws {
+    public func start(source: BridgeSource, outputs: [(AudioOutput, SpeakerSettings)], captureAllOutputs: Bool = false) throws {
         guard session == nil else { throw AudioFailure("Stop the current session before starting another.") }
         guard !outputs.isEmpty else { throw AudioFailure("Select at least one speaker.") }
         let uids = outputs.map { $0.0.id }
@@ -55,9 +61,21 @@ public final class AudioBridge {
             }
             return device
         }
-        let candidate = BridgeSession(devices: devices)
-        try candidate.start(source: source, settings: outputs.map { $0.1 })
-        session = candidate
+        let settings = outputs.map { $0.1 }
+        func startSession(tapping route: TapRoute?) throws -> BridgeSession {
+            let candidate = BridgeSession(devices: devices)
+            try candidate.start(source: source, settings: settings, route: route)
+            return candidate
+        }
+        if source == .systemAudio, !captureAllOutputs, let route = HAL.defaultStereoOutput(),
+           let scoped = try? startSession(tapping: route) {
+            session = scoped
+        } else {
+            // Some output layouts, drivers, and macOS versions cannot use a
+            // native stereo tap. The global tap also covers explicit per-app
+            // routes. The failed scoped session is torn down before this retry.
+            session = try startSession(tapping: nil)
+        }
     }
 
     public func update(outputID: String, settings: SpeakerSettings) {
@@ -111,6 +129,8 @@ private final class BridgeSession {
     private var startedAt = ContinuousClock.now
     private var speakerActivity: [ProbeActivity] = []
     private var rate: Double = 0
+    private var capturePath: MacAudioCapturePath?
+    private var tappedDevice: AudioObjectID?
 
     private struct ProbeActivity {
         var cycles: UInt64 = 0
@@ -128,7 +148,7 @@ private final class BridgeSession {
         if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
     }
 
-    func start(source: BridgeSource, settings: [SpeakerSettings]) throws {
+    func start(source: BridgeSource, settings: [SpeakerSettings], route: TapRoute?) throws {
         let hardwareInputStreams = try devices.reduce(0) { count, device in
             count + (try HAL.ids(device.object, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput)).count
         }
@@ -150,7 +170,18 @@ private final class BridgeSession {
             kAudioAggregateDeviceSubDeviceListKey: members
         ]
         if source == .systemAudio {
-            let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [try HAL.processID()])
+            let process = try HAL.processID()
+            let description: CATapDescription
+            if let route {
+                // Do not request stereo mixdown here: using the selected
+                // stream's native format avoids Core Audio's global mix buffer.
+                description = CATapDescription(excludingProcesses: [process], deviceUID: route.uid, stream: 0)
+                capturePath = .currentOutput(route.name)
+                tappedDevice = route.object
+            } else {
+                description = CATapDescription(stereoGlobalTapButExcludeProcesses: [process])
+                capturePath = .allOutputs
+            }
             description.name = "Stereo Bridge System Audio"
             description.isPrivate = true
             description.muteBehavior = .mutedWhenTapped
@@ -246,7 +277,7 @@ private final class BridgeSession {
 
     func status() -> BridgeStatus {
         guard let renderer else {
-            return BridgeStatus(inputLevel: 0, issue: "No audio renderer is available.", outputs: [:])
+            return BridgeStatus(inputLevel: 0, issue: "No audio renderer is available.", outputs: [:], capturePath: nil)
         }
         let now = ContinuousClock.now
         let active = try? HAL.ids(aggregate, kAudioAggregateDevicePropertyActiveSubDeviceList)
@@ -259,6 +290,8 @@ private final class BridgeSession {
         let issue: String?
         if active.map(Set.init) != Set(devices.map(\.object)) {
             issue = "An output disconnected. Reconnect your speakers and start again."
+        } else if let tappedDevice, let current = try? HAL.defaultOutputDevice(), current != tappedDevice {
+            issue = "The Mac’s sound output changed. Start again to capture the new output."
         } else if let currentRate, !currentRate.isFinite || abs(currentRate - rate) >= 1 {
             issue = "The Mac changed the speaker sample rate. Select your outputs and start again."
         } else if renderer.fault.load(ordering: .relaxed) != 0 {
@@ -288,7 +321,7 @@ private final class BridgeSession {
             let level = Float(bitPattern: probe.level.load(ordering: .relaxed))
             outputs[device.output.id] = SpeakerSignal(buffers: buffers, level: buffers == .available ? Double(level) : 0)
         }
-        return BridgeStatus(inputLevel: Double(peak), issue: issue, outputs: outputs)
+        return BridgeStatus(inputLevel: Double(peak), issue: issue, outputs: outputs, capturePath: capturePath)
     }
 
 }

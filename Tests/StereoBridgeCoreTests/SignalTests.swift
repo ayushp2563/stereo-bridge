@@ -10,6 +10,23 @@ import Testing
     #expect(route.sample(frame, channel: 0, count: 1) == 0.25)
 }
 
+@Test func unchangedStereoRoutePreservesEveryInRangeSample() {
+    let mixer = SignalMixer(sampleRate: 48_000, settings: [SpeakerSettings()], maximumBlockFrames: 128)
+    for block in 0..<4 {
+        mixer.beginBlock()
+        for offset in 0..<128 {
+            let frame = Float(1 + offset + block * 128) / 512
+            mixer.write(StereoFrame(left: frame, right: -frame), at: offset)
+        }
+        for offset in 0..<128 {
+            let frame = Float(1 + offset + block * 128) / 512
+            #expect(mixer.sample(speaker: 0, channel: 0, count: 2, offset: offset, blockFrames: 128) == frame)
+            #expect(mixer.sample(speaker: 0, channel: 1, count: 2, offset: offset, blockFrames: 128) == -frame)
+        }
+        mixer.endBlock(frames: 128)
+    }
+}
+
 @Test func assignedChannelPlaysOnBothSidesOfBluetoothEndpoint() {
     let frame = StereoFrame(left: 0.75, right: -0.25)
     let right = Route(SpeakerSettings(channel: .right, volume: 0.5).packed, sampleRate: 48_000)

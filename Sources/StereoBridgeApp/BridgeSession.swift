@@ -11,6 +11,8 @@ final class BridgeSession {
     }
 
     private(set) var source: BridgeSource = .systemAudio
+    private(set) var captureAllOutputs = false
+    private(set) var capturePath: MacAudioCapturePath?
     private(set) var connectedOutputs: [AudioOutput] = []
     private(set) var selectedIDs: Set<String> = []
     private(set) var activeOutputs: [AudioOutput] = []
@@ -52,6 +54,12 @@ final class BridgeSession {
     func chooseSource(_ source: BridgeSource) {
         guard !isRunning, self.source != source else { return }
         self.source = source
+        failure = nil
+    }
+
+    func setCaptureAllOutputs(_ enabled: Bool) {
+        guard !isRunning else { return }
+        captureAllOutputs = enabled
         failure = nil
     }
 
@@ -123,7 +131,8 @@ final class BridgeSession {
         guard !outputs.isEmpty else { return }
         failure = nil
         do {
-            try bridge.start(source: source, outputs: outputs.map { ($0, settings(for: $0.id)) })
+            try bridge.start(source: source, outputs: outputs.map { ($0, settings(for: $0.id)) },
+                             captureAllOutputs: captureAllOutputs)
             activeOutputs = outputs
             pollStatus()
         } catch {
@@ -144,6 +153,7 @@ final class BridgeSession {
         let level = current.inputLevel.isFinite ? min(max(current.inputLevel, 0), 1) : 0
         if inputLevel != level { inputLevel = level }
         if signals != current.outputs { signals = current.outputs }
+        if capturePath != current.capturePath { capturePath = current.capturePath }
     }
 
     func stop() {
@@ -153,6 +163,7 @@ final class BridgeSession {
         inputLevel = 0
         signals = [:]
         soloID = nil
+        capturePath = nil
         pruneSelection()
     }
 

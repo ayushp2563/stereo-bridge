@@ -88,6 +88,13 @@ struct BridgeView: View {
             .disabled(session.isRunning)
 
             if session.source == .systemAudio {
+                Toggle("Capture all Mac outputs (adds delay)", isOn: Binding(
+                    get: { session.captureAllOutputs },
+                    set: { session.setCaptureAllOutputs($0) }
+                ))
+                .disabled(session.isRunning)
+                .help("Leave off for lower latency on the Mac’s current sound output. Turn on if your app sends audio to a different output.")
+
                 HStack(alignment: .top, spacing: 9) {
                     Image(systemName: "iphone")
                         .accessibilityHidden(true)
@@ -440,6 +447,15 @@ private struct TransportBar: View {
         if session.isRunning {
             let count = session.activeOutputs.count
             let destination = count == 1 ? "1 output" : "\(count) outputs"
+            switch session.capturePath {
+            case .currentOutput(let name):
+                return "\(destination) · Lower-latency capture from \(name)"
+            case .allOutputs:
+                return session.captureAllOutputs
+                    ? "\(destination) · Capturing all Mac outputs"
+                    : "\(destination) · Using all-output capture; current output did not support direct capture"
+            case nil: break
+            }
             return "\(destination) · Stop to change source or selected outputs."
         }
         if session.discoveryError != nil { return "Waiting for the audio device list to refresh." }

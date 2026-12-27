@@ -25,7 +25,9 @@ Spotify and YouTube AirPlay playback and simultaneous streaming to the three phy
 
 ### Playing from a Mac browser
 
-If YouTube Music is already playing in Brave (or another Mac browser), use **Mac Audio / AirPlay**. You don’t need an iPhone or AirPlay for this. If Start fails, try **Test Tone** with the same enabled speakers. If that also fails, try one speaker at a time, then add the others; this helps distinguish an incompatible individual route from a limit on simultaneous Bluetooth connections. Copy the full error, including the format details if shown.
+If YouTube Music is already playing in Brave (or another Mac browser), use **Mac Audio / AirPlay**. You don’t need an iPhone or AirPlay for this. Leave **Capture all Mac outputs (adds delay)** off for normal playback. The bridge taps the Mac’s current stereo output directly when possible; the status bar names the captured output while the bridge is running. If a source playing on a separate output isn’t captured, or AirPlay is silent, stop, enable **Capture all Mac outputs**, and restart. If you change the Mac’s default output, restart the bridge so it can tap the new route.
+
+If Start fails, try **Test Tone** with the same enabled speakers. If that also fails, try one speaker at a time, then add the others; this helps distinguish an incompatible individual route from a limit on simultaneous Bluetooth connections. Copy the full error, including the format details if shown.
 
 ### If a speaker is silent or the sound is muffled
 
@@ -38,6 +40,7 @@ If YouTube Music is already playing in Brave (or another Mac browser), use **Mac
 
 - The Mac must expose a separate mono or stereo device for each independently controlled speaker. Pairing alone does not guarantee simultaneous playback. If a third output does not start reliably, test two outputs first.
 - The app uses Core Audio drift compensation, but Bluetooth speakers introduce their own buffering. The delay sliders can hold back earlier speakers; they cannot speed up slower ones or guarantee perfect alignment after a reconnect. AirPlay and Bluetooth can also add noticeable video lip-sync delay.
+- On the development Mac, a 48 kHz virtual loopback test measured about 22 ms added by tapping the active output versus 87 ms with an all-outputs tap. These figures do not include Bluetooth playback or iPhone AirPlay and are not estimates for physical speakers.
 - When a route disconnects or changes format, reconnect it and restart the bridge. If macOS changes a Bluetooth speaker to a hands-free profile, close apps using the speaker’s microphone, select the Mac microphone as the input, and reconnect the speaker.
 
 ## Development
@@ -49,4 +52,4 @@ STEREO_BRIDGE_TEST_OUTPUT='BlackHole 2ch' swift test
 
 The second command opts into a Core Audio smoke test that opens the named output and plays the test tone. You can substitute an output name on your Mac. Tests exercise routing, mono mixdown, delay, live control transitions, and rejection of an unexpected or mirrored aggregate channel layout.
 
-The bridge uses a private [Core Audio process tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) to capture the stereo mix while excluding its own output. A private aggregate device exposes separate hardware channels and supplies one render callback. The bridge handles floating-point and signed-integer PCM and interpolates if the device or tap returns a different frame count within the same I/O cycle. It doesn't change your devices' sample rates, install a virtual driver, or change the Mac’s default output.
+The bridge uses a private [Core Audio process tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) that excludes its own output. By default it taps the current device’s native stereo stream without asking Core Audio to mix across outputs. It falls back to the global stereo tap when direct capture is unsupported. A private aggregate device exposes separate hardware channels and supplies one render callback. The bridge handles floating-point and signed-integer PCM and interpolates if the device or tap returns a different frame count within the same I/O cycle. It doesn't change your devices' sample rates, install a virtual driver, or change the Mac’s default output.

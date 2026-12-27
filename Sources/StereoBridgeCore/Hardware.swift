@@ -73,6 +73,22 @@ enum HAL {
         return object
     }
 
+    static func defaultOutputDevice() throws -> AudioObjectID {
+        try value(system, kAudioHardwarePropertyDefaultOutputDevice, AudioObjectID(kAudioObjectUnknown))
+    }
+
+    static func defaultStereoOutput() -> TapRoute? {
+        guard let device = try? defaultOutputDevice(),
+              device != kAudioObjectUnknown,
+              let streams = try? ids(device, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput),
+              streams.count == 1,
+              let format = try? value(streams[0], kAudioStreamPropertyVirtualFormat, AudioStreamBasicDescription()),
+              format.mChannelsPerFrame == 2, PCM(format) != nil,
+              let uid = try? value(device, kAudioDevicePropertyDeviceUID, "" as CFString) else { return nil }
+        let name = (try? value(device, kAudioObjectPropertyName, "" as CFString)) as String?
+        return TapRoute(object: device, uid: uid as String, name: name ?? "Mac output")
+    }
+
     static func pcmBuffers(_ streams: [AudioObjectID], label: (Int) -> String) throws -> [PCMBuffer] {
         var channelOffset = 0
         var buffers: [PCMBuffer] = []
@@ -128,4 +144,10 @@ enum HAL {
         try check(AudioObjectSetPropertyData(id, &property, 0, nil, UInt32(size), storage),
                   "Could not isolate system audio from hardware inputs")
     }
+}
+
+struct TapRoute {
+    let object: AudioObjectID
+    let uid: String
+    let name: String
 }
