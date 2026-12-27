@@ -20,6 +20,7 @@ final class RenderBlock: @unchecked Sendable {
     let callbacks = Atomic<UInt64>(0)
     let soloIndex = Atomic<Int>(-1)
     let outputProbes: [OutputProbe]
+    let syncProbe: SyncProbe
     private let usesTap: Bool
     private let syncPulse: Bool
     private let tapBuffers: [PCMBuffer]
@@ -27,6 +28,7 @@ final class RenderBlock: @unchecked Sendable {
     private let bufferMap: [OutputBuffer]
     private let clockBuffer: Int
     private var previousInput = StereoFrame()
+    private var programGain: Float = 1
     private static let maximumFrames = 16_384
 
     private struct OutputBuffer {
@@ -37,12 +39,14 @@ final class RenderBlock: @unchecked Sendable {
     }
 
     init(rate: Double, tapBuffers: [PCMBuffer], totalInputBuffers: Int, speakerChannels: [Int], outputBuffers: [PCMBuffer],
-         settings: [SpeakerSettings], clockSpeaker: Int = 0, syncPulse: Bool = false) throws {
+         settings: [SpeakerSettings], movieStrength: Double = 0, clockSpeaker: Int = 0, syncPulse: Bool = false) throws {
         usesTap = !tapBuffers.isEmpty
         self.syncPulse = syncPulse
         self.tapBuffers = tapBuffers
         self.totalInputBuffers = totalInputBuffers
-        mixer = SignalMixer(sampleRate: rate, settings: settings, maximumBlockFrames: Self.maximumFrames)
+        mixer = SignalMixer(sampleRate: rate, settings: settings, movieStrength: syncPulse ? 0 : movieStrength,
+                            maximumBlockFrames: Self.maximumFrames)
+        syncProbe = SyncProbe(sampleRate: rate, speakerCount: speakerChannels.count)
 
         var index = 0
         var firstChannel = 0
@@ -73,7 +77,7 @@ final class RenderBlock: @unchecked Sendable {
         outputProbes = probes
     }
 
-    func render(input: UnsafePointer<AudioBufferList>, output: UnsafeMutablePointer<AudioBufferList>) {
+    func render(input: UnsafePointer<AudioBufferList>, output: UnsafeMutablePointer<AudioBufferList>, hostTime: UInt64 = 0) {
         let outputs = UnsafeMutableAudioBufferListPointer(output)
         if fault.load(ordering: .relaxed) != 0 {
             silence(outputs)
@@ -169,6 +173,13 @@ final class RenderBlock: @unchecked Sendable {
             probe.pendingBuffers = probe.bufferCount
             probe.peak = 0
         }
+        // Program audio is muted while measuring, so only the chirp reaches the
+        // microphone. Ramp over the block to avoid a click at either end.
+        let measuring = syncProbe.isRunning
+        if measuring { syncProbe.beginBlock(frames: frames, hostTime: hostTime) }
+        let startGain = programGain
+        let endGain: Float = measuring ? 0 : 1
+        programGain = endGain
         for index in outputs.indices {
             let buffer = outputs[index]
             let mapping = bufferMap[index]
@@ -179,11 +190,15 @@ final class RenderBlock: @unchecked Sendable {
             let outputFrames = Int(buffer.mDataByteSize) / (format.channels * format.pcm.bytes)
             for frame in 0..<outputFrames {
                 let position = CyclePosition(frame, from: outputFrames, to: frames)
+                let gain = startGain == endGain ? endGain
+                    : startGain + (endGain - startGain) * Float(frame + 1) / Float(outputFrames)
+                let chirp = measuring ? syncProbe.sample(speaker: mapping.speaker, position: position) : 0
                 for channel in 0..<format.channels {
-                    let value = mixer.sample(
+                    let program = mixer.sample(
                         speaker: mapping.speaker, channel: mapping.firstChannel + channel,
                         count: mapping.speakerChannels, position: position, blockFrames: frames
                     )
+                    let value = program * gain + chirp
                     format.pcm.write(value, to: samples, at: frame * format.channels + channel)
                     probe.peak = max(probe.peak, abs(value))
                 }
@@ -195,6 +210,7 @@ final class RenderBlock: @unchecked Sendable {
             probe.level.store(measured.bitPattern, ordering: .relaxed)
             if probe.pendingBuffers == 0 { _ = probe.cycles.wrappingAdd(1, ordering: .relaxed) }
         }
+        if measuring { syncProbe.endBlock(frames: frames) }
         mixer.endBlock(frames: frames)
     }
 

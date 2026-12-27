@@ -89,6 +89,26 @@ enum HAL {
         return TapRoute(object: device, uid: uid as String, name: name ?? "Mac output")
     }
 
+    static func isBluetooth(_ device: AudioObjectID) -> Bool {
+        let transport = try? value(device, kAudioDevicePropertyTransportType, UInt32(0))
+        return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    static func measurementMicrophone() throws -> (device: AudioObjectID, name: String) {
+        func hasInput(_ device: AudioObjectID) -> Bool {
+            (try? bufferChannels(device, kAudioObjectPropertyScopeInput).reduce(0, +)) ?? 0 > 0
+        }
+        let builtIn = try ids(system, kAudioHardwarePropertyDevices).first {
+            (try? value($0, kAudioDevicePropertyTransportType, UInt32(0))) == kAudioDeviceTransportTypeBuiltIn && hasInput($0)
+        }
+        let current = try? value(system, kAudioHardwarePropertyDefaultInputDevice, AudioObjectID(kAudioObjectUnknown))
+        guard let device = builtIn ?? current, device != kAudioObjectUnknown, hasInput(device), !isBluetooth(device) else {
+            throw AudioFailure("Auto Sync needs the Mac’s built-in microphone or a wired one. Choose one in System Settings → Sound → Input.")
+        }
+        let name = (try? value(device, kAudioObjectPropertyName, "" as CFString)) as String?
+        return (device, name ?? "Mac microphone")
+    }
+
     static func pcmBuffers(_ streams: [AudioObjectID], label: (Int) -> String) throws -> [PCMBuffer] {
         var channelOffset = 0
         var buffers: [PCMBuffer] = []

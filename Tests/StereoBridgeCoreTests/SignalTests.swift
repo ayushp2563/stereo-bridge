@@ -4,7 +4,7 @@ import Testing
 
 @Test func bothPreservesStereoAndAveragesToMono() {
     let route = Route(SpeakerSettings().packed, sampleRate: 48_000)
-    let frame = StereoFrame(left: 0.75, right: -0.25)
+    let frame = MixFrame(StereoFrame(left: 0.75, right: -0.25))
     #expect(route.sample(frame, channel: 0, count: 2) == 0.75)
     #expect(route.sample(frame, channel: 1, count: 2) == -0.25)
     #expect(route.sample(frame, channel: 0, count: 1) == 0.25)
@@ -12,11 +12,11 @@ import Testing
 
 @Test func centerMixBlendsStereoAndDuplicatesItOnStereoSpeakers() {
     let route = Route(SpeakerSettings(channel: .center, volume: 0.5).packed, sampleRate: 48_000)
-    let asymmetric = StereoFrame(left: 0.75, right: -0.25)
+    let asymmetric = MixFrame(StereoFrame(left: 0.75, right: -0.25))
     #expect(route.sample(asymmetric, channel: 0, count: 2) == 0.125)
     #expect(route.sample(asymmetric, channel: 1, count: 2) == 0.125)
     #expect(route.sample(asymmetric, channel: 0, count: 1) == 0.125)
-    #expect(route.sample(StereoFrame(left: 0.8, right: -0.8), channel: 0, count: 2) == 0)
+    #expect(route.sample(MixFrame(StereoFrame(left: 0.8, right: -0.8)), channel: 0, count: 2) == 0)
 }
 
 @Test func unchangedStereoRoutePreservesEveryInRangeSample() {
@@ -37,7 +37,7 @@ import Testing
 }
 
 @Test func assignedChannelPlaysOnBothSidesOfBluetoothEndpoint() {
-    let frame = StereoFrame(left: 0.75, right: -0.25)
+    let frame = MixFrame(StereoFrame(left: 0.75, right: -0.25))
     let right = Route(SpeakerSettings(channel: .right, volume: 0.5).packed, sampleRate: 48_000)
     #expect(right.sample(frame, channel: 0, count: 2) == -0.125)
     #expect(right.sample(frame, channel: 1, count: 2) == -0.125)

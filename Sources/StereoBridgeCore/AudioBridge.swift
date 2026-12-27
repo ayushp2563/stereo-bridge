@@ -48,7 +48,8 @@ public final class AudioBridge {
         }
     }
 
-    public func start(source: BridgeSource, outputs: [(AudioOutput, SpeakerSettings)], captureAllOutputs: Bool = false) throws {
+    public func start(source: BridgeSource, outputs: [(AudioOutput, SpeakerSettings)], movieStrength: Double = 0,
+                      captureAllOutputs: Bool = false) throws {
         guard session == nil else { throw AudioFailure("Stop the current session before starting another.") }
         guard !outputs.isEmpty else { throw AudioFailure("Select at least one speaker.") }
         let uids = outputs.map { $0.0.id }
@@ -64,7 +65,7 @@ public final class AudioBridge {
         let settings = outputs.map { $0.1 }
         func startSession(tapping route: TapRoute?) throws -> BridgeSession {
             let candidate = BridgeSession(devices: devices)
-            try candidate.start(source: source, settings: settings, route: route)
+            try candidate.start(source: source, settings: settings, movieStrength: movieStrength, route: route)
             return candidate
         }
         if source == .systemAudio, !captureAllOutputs, let route = HAL.defaultStereoOutput(),
@@ -86,6 +87,19 @@ public final class AudioBridge {
         session?.setSolo(uid: outputID)
     }
 
+    /// 0 plays plain stereo. Higher values separate dialogue and add width and ambience.
+    public func setMovieStrength(_ strength: Double) {
+        session?.setMovieStrength(strength)
+    }
+
+    /// Plays chirps through each speaker in turn and times them with the Mac's
+    /// microphone. Program audio is muted meanwhile. The caller must have
+    /// microphone access. Throws `CancellationError` if the session stops.
+    public func measureTiming() async throws -> SyncReport {
+        guard let active = session else { throw AudioFailure("Start the bridge before running Auto Sync.") }
+        return try await active.measureTiming { [weak self] in self?.session === active }
+    }
+
     public func status() -> BridgeStatus? {
         session?.status()
     }
@@ -103,9 +117,8 @@ public final class AudioBridge {
                   (1...2).contains(channels),
                   let name = try? HAL.value(object, kAudioObjectPropertyName, "" as CFString),
                   let uid = try? HAL.value(object, kAudioDevicePropertyDeviceUID, "" as CFString) else { return nil }
-            let bluetooth = transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
             return Device(object: object, output: AudioOutput(id: uid as String, name: name as String,
-                                                              isBluetooth: bluetooth, channelCount: channels,
+                                                              isBluetooth: HAL.isBluetooth(object), channelCount: channels,
                                                               sampleRate: HAL.playbackSampleRate(object)))
         }
     }
@@ -148,7 +161,7 @@ private final class BridgeSession {
         if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
     }
 
-    func start(source: BridgeSource, settings: [SpeakerSettings], route: TapRoute?) throws {
+    func start(source: BridgeSource, settings: [SpeakerSettings], movieStrength: Double, route: TapRoute?) throws {
         let hardwareInputStreams = try devices.reduce(0) { count, device in
             count + (try HAL.ids(device.object, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput)).count
         }
@@ -249,13 +262,14 @@ private final class BridgeSession {
         let renderer = try RenderBlock(rate: rate, tapBuffers: tapBuffers, totalInputBuffers: inputBuffers.count,
                                        speakerChannels: renderDevices.map(\.output.channelCount),
                                        outputBuffers: outputBuffers,
-                                       settings: ordered.map { $0.1 }, clockSpeaker: clockSpeaker,
+                                       settings: ordered.map { $0.1 }, movieStrength: movieStrength,
+                                       clockSpeaker: clockSpeaker,
                                        syncPulse: source == .syncPulse)
         self.renderer = renderer
         speakerActivity = Array(repeating: ProbeActivity(), count: renderDevices.count)
         let queue = DispatchQueue(label: "com.stereobridge.mac.audio", qos: .userInteractive)
-        try HAL.check(AudioDeviceCreateIOProcIDWithBlock(&proc, aggregate, queue) { _, input, _, output, _ in
-            renderer.render(input: input, output: output)
+        try HAL.check(AudioDeviceCreateIOProcIDWithBlock(&proc, aggregate, queue) { _, input, _, output, outputTime in
+            renderer.render(input: input, output: output, hostTime: outputTime.pointee.mHostTime)
         }, "Could not open the speaker audio streams")
         guard let proc else { throw AudioFailure("macOS did not open an audio callback.") }
         try HAL.useOnlyTapInputs(aggregate, proc: proc, streamCount: inputStreams.count,
@@ -269,6 +283,46 @@ private final class BridgeSession {
     func update(uid: String, settings: SpeakerSettings) {
         guard let renderer, let index = renderDevices.firstIndex(where: { $0.output.id == uid }) else { return }
         renderer.mixer.routes[index].settings.store(settings.packed, ordering: .relaxed)
+    }
+
+    func setMovieStrength(_ strength: Double) {
+        renderer?.mixer.setMovieStrength(strength)
+    }
+
+    @MainActor
+    func measureTiming(isCurrent: () -> Bool) async throws -> SyncReport {
+        guard let renderer else { throw AudioFailure("No audio renderer is available.") }
+        guard renderDevices.count > 1 else { throw AudioFailure("Auto Sync needs at least two speakers.") }
+        let probe = renderer.syncProbe
+        guard !probe.isRunning else { throw AudioFailure("Auto Sync is already running.") }
+        let deadline = probe.duration + 4
+        let microphone = try MicrophoneRecorder(maximumDuration: deadline + 2)
+        // Reset even on failure, or a later run would read this run's schedule.
+        defer { if !probe.isRunning { probe.reset() } }
+        try await Task.sleep(for: .milliseconds(300))
+        guard isCurrent() else { throw CancellationError() }
+        probe.begin()
+        let started = ContinuousClock.now
+        while probe.isRunning {
+            try await Task.sleep(for: .milliseconds(50))
+            guard isCurrent() else { throw CancellationError() }
+            guard ContinuousClock.now - started < .seconds(deadline) else {
+                throw AudioFailure("The speakers stopped receiving audio during Auto Sync. Restart the bridge and try again.")
+            }
+        }
+        guard let emitted = probe.finishedEmissions() else { throw AudioFailure("Auto Sync did not finish.") }
+        try await Task.sleep(for: .milliseconds(300))
+        guard isCurrent() else { throw CancellationError() }
+        let recording = try microphone.finish(emissions: emitted)
+        let rate = microphone.sampleRate
+        let count = renderDevices.count
+        let timings = await Task.detached {
+            SyncAnalysis.timings(recording: recording.recording, sampleRate: rate,
+                                 emissions: recording.emissions, speakerCount: count)
+        }.value
+        guard isCurrent() else { throw CancellationError() }
+        return SyncReport(timings: Dictionary(uniqueKeysWithValues: zip(renderDevices.map(\.output.id), timings)),
+                          microphone: microphone.name)
     }
 
     func setSolo(uid: String?) {

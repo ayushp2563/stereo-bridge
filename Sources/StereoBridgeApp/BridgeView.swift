@@ -14,6 +14,7 @@ struct BridgeView: View {
             VStack(alignment: .leading, spacing: 22) {
                 hero
                 sourceSection
+                soundSection
                 outputsSection
             }
             .padding(24)
@@ -126,13 +127,89 @@ struct BridgeView: View {
 
                 let hint = session.source == .syncPulse
                     ? "A short pulse reaches all enabled outputs. If you hear two hits, add delay to the speaker you hear first."
-                    : "The tone switches between Left and Right. Center blends both, so a Center speaker will play both tones."
+                    : "The tone switches between Left and Right. With Movie Surround on, Center stays nearly silent because neither tone is in the middle."
                 Label(hint, systemImage: "info.circle")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private var soundSection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Sound")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+
+            VStack(alignment: .leading, spacing: 11) {
+                SoundRow(title: "Movie Surround",
+                         detail: "Moves dialogue to Center, widens the stereo speakers, and adds room ambience.") {
+                    Toggle("Movie Surround", isOn: Binding(
+                        get: { session.movieEnabled },
+                        set: { session.setMovieEnabled($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+                if session.movieEnabled {
+                    HStack(spacing: 10) {
+                        Text("Subtle")
+                        Slider(value: Binding(
+                            get: { session.movieStrength },
+                            set: { session.setMovieStrength($0) }
+                        ), in: 0.1...1) { Text("Movie Surround strength") }
+                        .labelsHidden()
+                        .accessibilityValue("\(Int((session.movieStrength * 100).rounded())) percent")
+                        Text("Wide")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .controlSize(.small)
+                    Label(session.layoutHint, systemImage: "info.circle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Divider()
+                SoundRow(title: "Auto Sync", detail: syncDetail) {
+                    HStack(spacing: 8) {
+                        if session.isSyncing { ProgressView().controlSize(.small) }
+                        Button(session.isSyncing ? "Listening…" : "Auto Sync", action: session.autoSync)
+                            .disabled(!session.canSync)
+                    }
+                }
+                if let failure = session.syncFailure {
+                    Notice(title: failure.title, message: failure.message)
+                }
+                Toggle("Run Auto Sync every time the bridge starts", isOn: Binding(
+                    get: { session.syncsOnStart },
+                    set: { session.setSyncsOnStart($0) }
+                ))
+                .font(.callout)
+            }
+            .padding(12)
+            .background(.background, in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(.quaternary)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var syncDetail: String {
+        if session.isSyncing { return "Playing test chirps through each speaker. Your audio is muted for a few seconds." }
+        if session.syncReport?.delays != nil {
+            let aligned = "Speakers are aligned. Run it again if you move or reconnect one."
+            guard let output = session.preferredVideoOutput else { return aligned }
+            return aligned + " For video, stop, choose \(output.name) as the Mac’s sound output, and start again."
+        }
+        if session.isRunning, session.activeOutputs.count > 1 {
+            return "Put the Mac where you sit. It uses the microphone to measure and line up the speakers."
+        }
+        return "Start the bridge with two or more speakers to line them up with the Mac’s microphone."
     }
 
     private var outputsSection: some View {
@@ -301,34 +378,42 @@ private struct OutputCard: View {
             }
 
             Divider()
-            HStack(alignment: .top, spacing: 18) {
-                SettingColumn("Channel") {
-                    Picker("Channel for \(output.name)", selection: setting(\.channel)) {
-                        Text("Left").tag(SpeakerChannel.left)
-                        Text("Center").tag(SpeakerChannel.center)
-                        Text("Right").tag(SpeakerChannel.right)
-                        Text("Both").tag(SpeakerChannel.both)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .help("Center sends a mono blend of Left and Right. Both preserves stereo on a stereo output.")
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("Channel for \(output.name)", selection: setting(\.channel)) {
+                    Text("Left").tag(SpeakerChannel.left)
+                    Text("Center").tag(SpeakerChannel.center)
+                    Text("Right").tag(SpeakerChannel.right)
+                    Text("Both").tag(SpeakerChannel.both)
+                    Text("Surround").tag(SpeakerChannel.surround)
                 }
-                .frame(minWidth: 200)
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .help("Center plays dialogue and bass. Both keeps stereo and suits a linked pair. Surround plays only ambience, for a speaker behind or beside you.")
 
-                SettingColumn("Volume", value: "\(Int((settings.volume * 100).rounded()))%") {
-                    Slider(value: setting(\.volume), in: 0...1, step: 0.01) {
-                        Text("Volume for \(output.name)")
+                HStack(alignment: .top, spacing: 18) {
+                    SettingColumn("Volume", value: "\(Int((settings.volume * 100).rounded()))%") {
+                        Slider(value: volume, in: 0...1) {
+                            Text("Volume for \(output.name)")
+                        }
+                        .labelsHidden()
+                        .accessibilityValue("\(Int((settings.volume * 100).rounded())) percent")
                     }
-                    .labelsHidden()
-                    .accessibilityValue("\(Int((settings.volume * 100).rounded())) percent")
-                }
 
-                SettingColumn("Added delay", value: "\(settings.delayMilliseconds) ms") {
-                    Slider(value: delay, in: 0...500, step: 1) {
-                        Text("Added delay for \(output.name)")
+                    SettingColumn("Added delay", value: "\(settings.delayMilliseconds) ms") {
+                        Slider(value: delay, in: 0...500) {
+                            Text("Added delay for \(output.name)")
+                        }
+                        .labelsHidden()
+                        .accessibilityValue("\(settings.delayMilliseconds) milliseconds")
                     }
-                    .labelsHidden()
-                    .accessibilityValue("\(settings.delayMilliseconds) milliseconds")
+
+                    SettingColumn("Bass", value: decibelLabel(settings.bassDecibels)) {
+                        ToneSlider(name: "Bass for \(output.name)", value: setting(\.bassDecibels))
+                    }
+
+                    SettingColumn("Treble", value: decibelLabel(settings.trebleDecibels)) {
+                        ToneSlider(name: "Treble for \(output.name)", value: setting(\.trebleDecibels))
+                    }
                 }
             }
             .controlSize(.small)
@@ -343,15 +428,29 @@ private struct OutputCard: View {
         }
     }
 
+    private func decibelLabel(_ value: Int) -> String {
+        value > 0 ? "+\(value) dB" : "\(value) dB"
+    }
+
     private var details: String {
         guard connected else { return "Disconnected" }
         let transport = output.isBluetooth ? "Bluetooth" : "Mac audio output"
         let channels = output.channelCount == 1 ? "1 channel" : "\(output.channelCount) channels"
         if let rate = output.sampleRate {
             let kilohertz = (Double(rate) / 1_000).formatted(.number.precision(.fractionLength(0...1)))
-            return "\(transport) · \(channels) · \(kilohertz) kHz"
+            return "\(transport) · \(channels) · \(kilohertz) kHz\(measuredLatency)"
         }
-        return "\(transport) · \(channels)"
+        return "\(transport) · \(channels)\(measuredLatency)"
+    }
+
+    private var measuredLatency: String {
+        guard let timing = session.syncReport?.timings[output.id] else { return "" }
+        let milliseconds = Int(timing.latencyMilliseconds.rounded())
+        return switch timing.quality {
+        case .steady: " · measured \(milliseconds) ms"
+        case .unsteady: " · unsteady delay"
+        case .notHeard: " · not heard"
+        }
     }
 
     private func signalLabel(_ signal: SpeakerSignal) -> String {
@@ -371,11 +470,54 @@ private struct OutputCard: View {
         )
     }
 
+    // Round here instead of passing `step`: a stepped slider lays out a tick mark
+    // for every step on each meter update, which keeps a CPU core busy.
+    private var volume: Binding<Double> {
+        Binding(
+            get: { settings.volume },
+            set: { session.set(($0 * 100).rounded() / 100, for: \.volume, on: output.id) }
+        )
+    }
+
     private var delay: Binding<Double> {
         Binding(
             get: { Double(settings.delayMilliseconds) },
             set: { session.set(Int($0.rounded()), for: \.delayMilliseconds, on: output.id) }
         )
+    }
+}
+
+private struct ToneSlider: View {
+    let name: String
+    @Binding var value: Int
+
+    var body: some View {
+        Slider(value: Binding(get: { Double(value) }, set: { value = Int($0.rounded()) }),
+               in: Double(SpeakerSettings.toneRange.lowerBound)...Double(SpeakerSettings.toneRange.upperBound)) {
+            Text(name)
+        }
+        .labelsHidden()
+        .accessibilityValue("\(value) decibels")
+    }
+}
+
+private struct SoundRow<Control: View>: View {
+    let title: String
+    let detail: String
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            control
+        }
     }
 }
 
