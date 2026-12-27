@@ -137,5 +137,5 @@ footer {
 code { white-space: nowrap; }
 
 @media (max-width: 480px) {
-  nav { gap: 8px 14px; font-size: 15px; }
+  nav .home { width: 100%; }
 }
