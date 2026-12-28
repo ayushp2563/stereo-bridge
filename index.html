@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stereo Bridge for Mac</title>
+  <meta name="description" content="Play Mac audio on speakers from different brands at the same time, and choose what each one plays.">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <nav>
+    <a class="home" href="index.html"><img src="icon.svg" alt="">Stereo Bridge</a>
+    <a href="index.html#install">Install</a>
+    <a href="support.html">Support</a>
+    <a href="privacy.html">Privacy</a>
+  </nav>
+  <main>
+    <div class="hero">
+      <h1>One sound, all your speakers</h1>
+      <p>Stereo Bridge plays your Mac’s audio on speakers from different brands at the same time. Choose what each one plays, then let the Mac line them up.</p>
+      <a class="button" href="Stereo-Bridge.zip" download>Download for Mac</a>
+      <a class="secondary" href="#install">How to install</a>
+      <small>Requires macOS 15 or later. Works on Apple silicon and Intel.</small>
+    </div>
+    <img class="screenshot" src="screenshot.jpg" width="1280" height="800" alt="Stereo Bridge sending dialogue to a center speaker and the stereo sides to a linked pair">
+    <div class="features">
+      <section>
+        <h2>Choose each channel</h2>
+        <p>Set a speaker to Left, Center, Right, Both, or Surround, with its own volume, bass, and treble.</p>
+      </section>
+      <section>
+        <h2>Movie Surround</h2>
+        <p>Moves dialogue to the center speaker and spreads the stereo sides and room ambience across the others.</p>
+      </section>
+      <section>
+        <h2>Auto Sync</h2>
+        <p>Plays short chirps, times them with the Mac’s microphone, and delays the faster speakers to match the slowest.</p>
+      </section>
+    </div>
+    <article id="install">
+      <h2>Install</h2>
+      <ol class="steps">
+        <li><strong>Download it.</strong> Click <a href="Stereo-Bridge.zip" download>Download for Mac</a>, then open your Downloads folder. If you see <code>Stereo-Bridge.zip</code>, double-click it to get the app.</li>
+        <li><strong>Move it.</strong> Drag <strong>Stereo Bridge</strong> into your Applications folder.</li>
+        <li><strong>Try to open it.</strong> macOS says “Stereo Bridge” Not Opened. Click <strong>Done</strong>, not Move to Trash.</li>
+        <li><strong>Allow it.</strong> Go to System Settings → Privacy &amp; Security and scroll down to Security. Next to “Stereo Bridge” was blocked, click <strong>Open Anyway</strong>. Click <strong>Open Anyway</strong> again, then enter your Mac password.
+          <img src="open-anyway.png" width="462" height="172" alt="The Security section of System Settings, with an Open Anyway button next to the message that Stereo Bridge was blocked"></li>
+      </ol>
+      <p class="note"><strong>Why the warning?</strong> Apple hasn’t checked this app, so macOS can’t confirm that it’s safe. Continue only if you trust the person who gave you this link. You do this once for each version you install.</p>
+
+      <h2 id="setup">Set up your speakers</h2>
+      <ol class="steps">
+        <li><strong>Connect them.</strong> Pair each speaker in System Settings → Bluetooth. Two speakers linked as a stereo pair show up as one.</li>
+        <li><strong>Choose what each one plays.</strong> In Stereo Bridge, turn on each speaker. Set a linked pair to <strong>Both</strong> and a speaker in the middle to <strong>Center</strong>.</li>
+        <li><strong>Start.</strong> Play something on the Mac and click <strong>Start</strong>. Allow system audio recording when macOS asks, so the app can pass the sound to your speakers. Nothing is saved.</li>
+        <li><strong>Line them up.</strong> Put the Mac where you sit and click <strong>Auto Sync</strong>. Allow the microphone when macOS asks.</li>
+      </ol>
+      <p>For films, turn on <strong>Movie Surround</strong>. If something doesn’t work, see <a href="support.html">Support</a>.</p>
+    </article>
+  </main>
+  <footer>Audio stays on your Mac. Read the <a href="privacy.html">privacy policy</a>.</footer>
+</body>
+</html>
