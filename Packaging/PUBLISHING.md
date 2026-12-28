@@ -1,12 +1,12 @@
 # Publishing Stereo Bridge
 
-The website in `website/` is plain HTML and includes the app as `Stereo-Bridge.zip`. Upload the folder to any HTTPS host.
+The website in `website/` is plain HTML and includes the app as `Stereo-Bridge.zip`. On GitHub, `scripts/publish-pages.sh` copies it to the `gh-pages` branch, which GitHub Pages serves. You can also upload the folder to any other HTTPS host.
 
 ## Release a new version
 
 1. Raise `CFBundleShortVersionString` and `CFBundleVersion` in `Packaging/Info.plist`.
 2. Run `scripts/release.sh` on a Mac with Xcode. It rebuilds `website/Stereo-Bridge.zip` for Apple silicon and Intel.
-3. Upload `website/` again.
+3. Commit the new zip, push, and run `scripts/publish-pages.sh`.
 
 Set `WEBSITE_URL` to the site's https address when you run the script to add Help and Privacy Policy links to the app's Help menu.
 
