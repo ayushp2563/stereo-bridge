@@ -131,6 +131,13 @@ enum HAL {
         return buffers
     }
 
+    static func reportedLatencyMilliseconds(_ device: AudioObjectID) -> Int {
+        let frames = (try? value(device, kAudioDevicePropertyLatency, UInt32(0), scope: kAudioDevicePropertyScopeOutput)) ?? 0
+        let rate = playbackSampleRate(device) ?? 0
+        guard frames > 0, rate > 0 else { return 0 }
+        return Int((Double(frames) / Double(rate) * 1_000).rounded())
+    }
+
     static func playbackSampleRate(_ device: AudioObjectID) -> Int? {
         // Prefer the hardware stream descriptor; a device's aggregate or
         // nominal clock rate can differ from the rate on the playback link.

@@ -53,6 +53,7 @@ trap cleanup EXIT
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$STAGE/AppIcon.iconset"
 install -m 755 "$BIN_DIR/$PRODUCT" "$APP/Contents/MacOS/$PRODUCT"
 install -m 644 "$PLIST" "$APP/Contents/Info.plist"
+"$ROOT/scripts/build-driver.sh" "$APP/Contents/Resources/StereoBridgeVideo.driver"
 
 sips -s format png "$ROOT/Packaging/AppIcon.svg" --out "$STAGE/AppIcon.png" >/dev/null
 for size in 16 32 128 256 512; do

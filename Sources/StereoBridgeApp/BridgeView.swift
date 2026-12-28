@@ -173,6 +173,18 @@ struct BridgeView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Divider()
+                SoundRow(title: "Video mode",
+                         detail: "Makes Stereo Bridge Video the Mac’s sound output and reports the speaker delay, so a browser can hold the picture until the sound is heard.") {
+                    Toggle("Video mode", isOn: Binding(
+                        get: { session.videoMode },
+                        set: { session.setVideoMode($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(session.isRunning || session.isStarting)
+                }
+                Divider()
                 SoundRow(title: "Auto Sync", detail: syncDetail) {
                     HStack(spacing: 8) {
                         if session.isSyncing { ProgressView().controlSize(.small) }
@@ -202,9 +214,16 @@ struct BridgeView: View {
     private var syncDetail: String {
         if session.isSyncing { return "Playing test chirps through each speaker. Your audio is muted for a few seconds." }
         if session.syncReport?.delays != nil {
-            let aligned = "Speakers are aligned. Run it again if you move or reconnect one."
-            guard let output = session.preferredVideoOutput else { return aligned }
-            return aligned + " For video, stop, choose \(output.name) as the Mac’s sound output, and start again."
+            var aligned = "Speakers are aligned. Run it again if you move or reconnect one."
+            if session.videoMode, session.source == .systemAudio, session.videoLatencyMilliseconds > 0 {
+                aligned += " Video mode is holding the picture by \(session.videoLatencyMilliseconds) ms. Pause and play the video again if the picture is still ahead of the sound."
+            } else if let output = session.preferredVideoOutput {
+                aligned += " For video, turn on Video mode, or stop, choose \(output.name) as the Mac’s sound output, and start again."
+            }
+            return aligned
+        }
+        if session.isRunning, session.videoMode, session.source == .systemAudio, session.videoLatencyMilliseconds > 0 {
+            return "Video mode is holding the picture by \(session.videoLatencyMilliseconds) ms. Pause and play the video again if the picture is still ahead of the sound."
         }
         if session.isRunning, session.activeOutputs.count > 1 {
             return "Put the Mac where you sit. It uses the microphone to measure and line up the speakers."
@@ -246,6 +265,9 @@ struct BridgeView: View {
 
             if let message = session.discoveryError {
                 Notice(title: "Couldn’t refresh outputs", message: message)
+            }
+            if let warning = session.bluetoothWarning {
+                Notice(title: "Several Bluetooth speakers", message: warning)
             }
 
             if session.visibleOutputs.isEmpty && session.discoveryError == nil {
@@ -556,11 +578,8 @@ private struct TransportBar: View {
         VStack(alignment: .leading, spacing: 9) {
             if let failure = session.failure {
                 Notice(title: failure.title, message: failure.message)
-            } else if session.activeOutputs.contains(where: { !session.isConnected($0.id) }) {
-                Notice(
-                    title: "An active output disconnected",
-                    message: "Reconnect it in System Settings, then stop and start the bridge to route to it again."
-                )
+            } else if let notice = session.notice {
+                Notice(title: notice.title, message: notice.message)
             }
 
             HStack(spacing: 14) {
@@ -579,7 +598,7 @@ private struct TransportBar: View {
                         .buttonStyle(.bordered)
                         .keyboardShortcut(".")
                 } else {
-                    Button("Start", systemImage: "play.fill", action: session.start)
+                    Button(session.isStarting ? "Starting…" : "Start", systemImage: "play.fill", action: session.start)
                         .buttonStyle(.borderedProminent)
                         .disabled(!session.canStart)
                         .keyboardShortcut(.defaultAction)
@@ -608,7 +627,10 @@ private struct TransportBar: View {
             let destination = count == 1 ? "1 output" : "\(count) outputs"
             switch session.capturePath {
             case .currentOutput(let name):
-                return "\(destination) · Lower-latency capture from \(name)"
+                let video = session.videoMode && name == VideoClock.deviceName
+                    ? " · Video mode \(session.videoLatencyMilliseconds) ms"
+                    : ""
+                return "\(destination) · Lower-latency capture from \(name)\(video)"
             case .allOutputs:
                 return session.captureAllOutputs
                     ? "\(destination) · Capturing all Mac outputs"
@@ -617,6 +639,7 @@ private struct TransportBar: View {
             }
             return "\(destination) · Stop to change source or selected outputs."
         }
+        if session.isStarting { return "Starting the selected speakers." }
         if session.discoveryError != nil { return "Waiting for the audio device list to refresh." }
         return session.selectedIDs.isEmpty ? "Enable an output to start." : "Ready to route to the selected outputs."
     }

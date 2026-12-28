@@ -26,7 +26,7 @@
       <p>Run Auto Sync again after you move or reconnect a speaker, because Bluetooth delay changes. Keep the room quiet while the chirps play. If a speaker isn’t heard, turn it up or move the Mac closer.</p>
 
       <h2>Video doesn’t match the sound</h2>
-      <p>Bluetooth adds delay, and every speaker has to wait for the slowest one. Choose the slowest speaker in System Settings → Sound → Output, then start the bridge again. Your video player can then hold the picture back to match, although some speakers don’t report their full delay.</p>
+      <p>Leave <strong>Video mode</strong> on, start the bridge, and run Auto Sync. Stereo Bridge becomes the Mac’s sound output and tells the browser how late the speakers are. Pause the video and play it again after Auto Sync. Some players ignore that delay, and the picture can still lead the sound.</p>
 
       <h2>A speaker is silent</h2>
       <p>Stop the bridge, choose that speaker in System Settings → Sound → Output, and play something. If it’s still silent, reconnect it and check its own volume. If it works there, use <strong>Speaker Test</strong> in Stereo Bridge with only that speaker on.</p>
@@ -38,10 +38,10 @@
       <p>On the Mac, turn on AirPlay Receiver in System Settings → General → AirDrop &amp; Handoff. Choose the Mac in the iPhone’s AirPlay picker, then start the bridge. If it stays silent, turn on <strong>Capture all Mac outputs</strong>.</p>
 
       <h2>How many speakers can I use?</h2>
-      <p>That depends on your Mac and speakers. Bluetooth has limited capacity, and some combinations drop out when several play at once. Start with two, and use a wired speaker or a linked pair if you need more.</p>
+      <p>That depends on your Mac and speakers. Bluetooth has limited capacity, and some combinations drop out when several play at once. Start with two, and use a wired speaker or a linked pair if you need more. If one speaker can’t start, Stereo Bridge keeps the others playing and tries that speaker again when it reconnects.</p>
 
       <h2>Update or remove the app</h2>
-      <p>To update, quit Stereo Bridge, download the new version, and replace the old one in Applications. macOS will ask you to allow the new version, and may ask again for system audio and the microphone. To remove the app, quit it and drag it to the Trash.</p>
+      <p>To update, quit Stereo Bridge, download the new version, and replace the old one in Applications. macOS will ask you to allow the new version, and may ask again for system audio and the microphone. To remove the app, quit it and drag it to the Trash. To remove the video driver, delete <code>/Library/Audio/Plug-Ins/HAL/StereoBridgeVideo.driver</code> and restart the Mac.</p>
     </article>
   </main>
   <footer>Read the <a href="privacy.html">privacy policy</a>.</footer>
