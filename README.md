@@ -2,7 +2,11 @@
 
 Stereo Bridge is a native Mac app that sends audio to speakers from different brands. Play from a Mac browser, or AirPlay from an iPhone to the Mac, and choose what each speaker plays: **Left**, **Center**, **Right**, **Both**, or **Surround**. **Movie Surround** gives dialogue its own speaker, and **Auto Sync** uses the Mac's microphone to line the speakers up. Each output also has its own volume, bass, treble, and up to 500 ms of added delay.
 
-## Run it
+## Download
+
+Get the app and install steps from the [Stereo Bridge website](https://ayushp2563.github.io/stereo-bridge/).
+
+## Build from source
 
 Requires macOS 15 or later. To build from source, install Xcode 16 or newer (or the matching command-line tools) and run:
 

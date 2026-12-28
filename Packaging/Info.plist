@@ -32,5 +32,7 @@
     <string>Stereo Bridge captures audio playing on this Mac, including incoming AirPlay, to send it to the outputs you select.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Auto Sync listens to test chirps from your speakers to measure their delay. Recordings stay in memory and are discarded after each measurement.</string>
+    <key>StereoBridgeWebsite</key>
+    <string>https://ayushp2563.github.io/stereo-bridge</string>
 </dict>
 </plist>

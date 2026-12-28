@@ -8,7 +8,7 @@ The website in `website/` is plain HTML and includes the app as `Stereo-Bridge.z
 2. Run `scripts/release.sh` on a Mac with Xcode. It rebuilds `website/Stereo-Bridge.zip` for Apple silicon and Intel.
 3. Commit the new zip, push, and run `scripts/publish-pages.sh`.
 
-Set `WEBSITE_URL` to the site's https address when you run the script to add Help and Privacy Policy links to the app's Help menu.
+The app's Help menu links to `StereoBridgeWebsite` in `Packaging/Info.plist`. To use another address for one build, set `WEBSITE_URL` when you run `scripts/release.sh`.
 
 ## Remove the macOS warning
 
