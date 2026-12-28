@@ -635,6 +635,9 @@ private struct TransportBar: View {
                 return session.captureAllOutputs
                     ? "\(destination) · Capturing all Mac outputs"
                     : "\(destination) · Using all-output capture; current output did not support direct capture"
+            case .videoClock:
+                let video = session.videoMode ? " · Video mode \(session.videoLatencyMilliseconds) ms" : ""
+                return "\(destination) · Capturing Stereo Bridge Video\(video)"
             case nil: break
             }
             return "\(destination) · Stop to change source or selected outputs."

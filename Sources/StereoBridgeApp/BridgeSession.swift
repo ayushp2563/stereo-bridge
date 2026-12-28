@@ -327,6 +327,9 @@ final class BridgeSession {
         do {
             if !recovering { try await prepareVideoClock(for: outputs) }
             else if videoMode, source == .systemAudio { applyVideoLatency() }
+            if source == .systemAudio, !videoMode, VideoClock.currentOutputUID() == VideoClock.deviceUID {
+                try await refreshVideoDriver()
+            }
             let started = try bridge.start(source: source, outputs: outputs.map { ($0, settings(for: $0.id)) },
                                            movieStrength: effectiveMovieStrength, captureAllOutputs: captureAllOutputs)
             activeOutputs = started.outputs
@@ -370,11 +373,20 @@ final class BridgeSession {
         }
     }
 
-    private func prepareVideoClock(for outputs: [AudioOutput]) async throws {
-        guard videoMode, source == .systemAudio else { return }
+    private func bundledVideoDriver() throws -> URL {
         guard let driver = Bundle.main.url(forResource: "StereoBridgeVideo", withExtension: "driver") else {
             throw BridgeStartFailure("This copy of Stereo Bridge doesn’t include the video driver.")
         }
+        return driver
+    }
+
+    private func refreshVideoDriver() async throws {
+        try await VideoClock.install(driver: bundledVideoDriver())
+    }
+
+    private func prepareVideoClock(for outputs: [AudioOutput]) async throws {
+        guard videoMode, source == .systemAudio else { return }
+        let driver = try bundledVideoDriver()
         let previous = VideoClock.currentOutputUID()
         try await VideoClock.install(driver: driver)
         if let previous, previous != VideoClock.deviceUID, savedOutput == nil {
