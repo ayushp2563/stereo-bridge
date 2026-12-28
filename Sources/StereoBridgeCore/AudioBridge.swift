@@ -7,6 +7,8 @@ public struct AudioOutput: Identifiable, Hashable, Sendable {
     public let isBluetooth: Bool
     public let channelCount: Int
     public let sampleRate: Int?
+    /// Delay the device reports to macOS, in milliseconds. Many Bluetooth speakers report 0.
+    public let reportedLatencyMilliseconds: Int
 }
 
 public enum BridgeSource: String, CaseIterable, Hashable, Sendable {
@@ -18,6 +20,13 @@ public struct BridgeStatus: Sendable {
     public let issue: String?
     public let outputs: [String: SpeakerSignal]
     public let capturePath: MacAudioCapturePath?
+    /// True when a selected speaker left the aggregate. Other faults still stop the bridge.
+    public let outputDisconnected: Bool
+}
+
+public struct BridgeStart: Sendable {
+    public let outputs: [AudioOutput]
+    public let skipped: [String]
 }
 
 public enum MacAudioCapturePath: Equatable, Sendable {
@@ -48,16 +57,50 @@ public final class AudioBridge {
         }
     }
 
+    /// Starts every selected speaker that Core Audio will play together.
+    /// If the full set fails, the largest working subset starts and the rest are reported as skipped.
+    @discardableResult
     public func start(source: BridgeSource, outputs: [(AudioOutput, SpeakerSettings)], movieStrength: Double = 0,
-                      captureAllOutputs: Bool = false) throws {
+                      captureAllOutputs: Bool = false) throws -> BridgeStart {
         guard session == nil else { throw AudioFailure("Stop the current session before starting another.") }
         guard !outputs.isEmpty else { throw AudioFailure("Select at least one speaker.") }
         let uids = outputs.map { $0.0.id }
         guard Set(uids).count == uids.count else { throw AudioFailure("Each output can only be selected once.") }
         let available = try Self.discover()
+        var ready: [(AudioOutput, SpeakerSettings)] = []
+        var skipped: [String] = []
+        for item in outputs {
+            if let device = available.first(where: { $0.output.id == item.0.id }),
+               device.output.channelCount == item.0.channelCount {
+                ready.append(item)
+            } else {
+                skipped.append(item.0.name)
+            }
+        }
+        guard !ready.isEmpty else {
+            throw AudioFailure("None of the selected speakers are connected. Reconnect them and try again.")
+        }
+
+        var lastError: Error?
+        for subset in OutputSubsets.largestFirst(ready) {
+            do {
+                try startExact(source: source, outputs: subset, movieStrength: movieStrength,
+                               captureAllOutputs: captureAllOutputs, available: available)
+                let started = Set(subset.map(\.0.id))
+                skipped += ready.filter { !started.contains($0.0.id) }.map(\.0.name)
+                return BridgeStart(outputs: subset.map(\.0), skipped: skipped)
+            } catch {
+                session = nil
+                lastError = error
+            }
+        }
+        throw lastError ?? AudioFailure("Could not start the selected speakers.")
+    }
+
+    private func startExact(source: BridgeSource, outputs: [(AudioOutput, SpeakerSettings)], movieStrength: Double,
+                            captureAllOutputs: Bool, available: [Device]) throws {
         let devices = try outputs.map { output, _ in
-            guard let device = available.first(where: { $0.output.id == output.id }),
-                  device.output.channelCount == output.channelCount else {
+            guard let device = available.first(where: { $0.output.id == output.id }) else {
                 throw AudioFailure("\(output.name) changed or disconnected. Reconnect it and try again.")
             }
             return device
@@ -116,10 +159,12 @@ public final class AudioBridge {
                   let channels = try? HAL.bufferChannels(object, kAudioDevicePropertyScopeOutput).reduce(0, +),
                   (1...2).contains(channels),
                   let name = try? HAL.value(object, kAudioObjectPropertyName, "" as CFString),
-                  let uid = try? HAL.value(object, kAudioDevicePropertyDeviceUID, "" as CFString) else { return nil }
+                  let uid = try? HAL.value(object, kAudioDevicePropertyDeviceUID, "" as CFString),
+                  (uid as String) != VideoClock.deviceUID else { return nil }
             return Device(object: object, output: AudioOutput(id: uid as String, name: name as String,
                                                               isBluetooth: HAL.isBluetooth(object), channelCount: channels,
-                                                              sampleRate: HAL.playbackSampleRate(object)))
+                                                              sampleRate: HAL.playbackSampleRate(object),
+                                                              reportedLatencyMilliseconds: HAL.reportedLatencyMilliseconds(object)))
         }
     }
 }
@@ -332,7 +377,8 @@ private final class BridgeSession {
 
     func status() -> BridgeStatus {
         guard let renderer else {
-            return BridgeStatus(inputLevel: 0, issue: "No audio renderer is available.", outputs: [:], capturePath: nil)
+            return BridgeStatus(inputLevel: 0, issue: "No audio renderer is available.", outputs: [:], capturePath: nil,
+                                outputDisconnected: false)
         }
         let now = ContinuousClock.now
         let active = try? HAL.ids(aggregate, kAudioAggregateDevicePropertyActiveSubDeviceList)
@@ -343,8 +389,9 @@ private final class BridgeSession {
             lastCallbackAt = now
         }
         let issue: String?
-        if active.map(Set.init) != Set(devices.map(\.object)) {
-            issue = "An output disconnected. Reconnect your speakers and start again."
+        let outputDisconnected = active.map(Set.init) != Set(devices.map(\.object))
+        if outputDisconnected {
+            issue = "An output disconnected."
         } else if let tappedDevice, let current = try? HAL.defaultOutputDevice(), current != tappedDevice {
             issue = "The Mac’s sound output changed. Start again to capture the new output."
         } else if let currentRate, !currentRate.isFinite || abs(currentRate - rate) >= 1 {
@@ -376,7 +423,8 @@ private final class BridgeSession {
             let level = Float(bitPattern: probe.level.load(ordering: .relaxed))
             outputs[device.output.id] = SpeakerSignal(buffers: buffers, level: buffers == .available ? Double(level) : 0)
         }
-        return BridgeStatus(inputLevel: Double(peak), issue: issue, outputs: outputs, capturePath: capturePath)
+        return BridgeStatus(inputLevel: Double(peak), issue: issue, outputs: outputs, capturePath: capturePath,
+                            outputDisconnected: outputDisconnected)
     }
 
 }

@@ -19,6 +19,7 @@ final class BridgeSession {
     private(set) var activeOutputs: [AudioOutput] = []
     private(set) var discoveryError: String?
     private(set) var failure: Failure?
+    private(set) var notice: Failure?
     private(set) var inputLevel = 0.0
     private(set) var signals: [String: SpeakerSignal] = [:]
     private(set) var soloID: String?
@@ -28,14 +29,23 @@ final class BridgeSession {
     private(set) var isSyncing = false
     private(set) var syncReport: SyncReport?
     private(set) var syncFailure: Failure?
+    private(set) var videoMode: Bool
+    private(set) var isStarting = false
+    private(set) var videoLatencyMilliseconds = 0
 
     private static let settingsKey = "stereoBridge.speakerSettings.v1"
     private static let movieEnabledKey = "stereoBridge.movieEnabled"
     private static let movieStrengthKey = "stereoBridge.movieStrength"
     private static let syncsOnStartKey = "stereoBridge.syncsOnStart"
+    private static let videoModeKey = "stereoBridge.videoMode"
+    private static let measuredLatencyKey = "stereoBridge.measuredLatency.v1"
+    private static let previousOutputKey = "stereoBridge.previousOutput"
     private let bridge = AudioBridge()
     private let defaults: UserDefaults
     private var speakerSettings: [String: SpeakerSettings]
+    private var measuredLatency: [String: Int]
+    private var savedOutput: SavedAudioOutput?
+    private var recovering = false
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -43,25 +53,42 @@ final class BridgeSession {
         let strength = defaults.object(forKey: Self.movieStrengthKey) as? Double ?? 0.7
         movieStrength = strength.isFinite ? min(max(strength, 0.1), 1) : 0.7
         syncsOnStart = defaults.bool(forKey: Self.syncsOnStartKey)
+        videoMode = defaults.object(forKey: Self.videoModeKey) as? Bool ?? true
         if let data = defaults.data(forKey: Self.settingsKey),
            let saved = try? JSONDecoder().decode([String: SpeakerSettings].self, from: data) {
             speakerSettings = saved.mapValues(Self.normalized)
         } else {
             speakerSettings = [:]
         }
+        if let data = defaults.data(forKey: Self.measuredLatencyKey),
+           let saved = try? JSONDecoder().decode([String: Int].self, from: data) {
+            measuredLatency = saved
+        } else {
+            measuredLatency = [:]
+        }
+        if let uid = defaults.string(forKey: Self.previousOutputKey) {
+            savedOutput = SavedAudioOutput(uid: uid)
+            VideoClock.restore(savedOutput)
+            defaults.removeObject(forKey: Self.previousOutputKey)
+            savedOutput = nil
+        }
     }
 
     var isRunning: Bool { !activeOutputs.isEmpty }
-    var canStart: Bool { !isRunning && !selectedIDs.isEmpty && discoveryError == nil }
+    var canStart: Bool { !isRunning && !isStarting && !selectedIDs.isEmpty && discoveryError == nil }
     var hasAddedDelay: Bool { selectedIDs.contains { settings(for: $0).delayMilliseconds != 0 } }
+
+    var bluetoothWarning: String? {
+        let count = connectedOutputs.filter { selectedIDs.contains($0.id) && $0.isBluetooth }.count
+        guard count >= 3 else { return nil }
+        return "macOS often drops audio when three or more Bluetooth speakers play at once. A linked pair counts as one speaker. If one doesn’t start, the others keep playing."
+    }
 
     var canSync: Bool { isRunning && activeOutputs.count > 1 && !isSyncing }
 
-    /// The slowest speaker, when the Mac's sound output is a different device.
-    /// Players hold video back by the latency of the selected output only, and
-    /// Auto Sync makes every speaker as late as the slowest one.
+    /// Shown after Auto Sync when Video mode is off and the Mac output is not the slowest speaker.
     var preferredVideoOutput: AudioOutput? {
-        guard let report = syncReport, report.delays != nil, case .currentOutput(let current) = capturePath,
+        guard !videoMode, let report = syncReport, report.delays != nil, case .currentOutput(let current) = capturePath,
               let slowest = report.timings.max(by: { $0.value.latencyMilliseconds < $1.value.latencyMilliseconds })?.key,
               let output = activeOutputs.first(where: { $0.id == slowest }), output.name != current else { return nil }
         return output
@@ -124,6 +151,13 @@ final class BridgeSession {
         defaults.set(enabled, forKey: Self.syncsOnStartKey)
     }
 
+    func setVideoMode(_ enabled: Bool) {
+        guard !isRunning, !isStarting else { return }
+        videoMode = enabled
+        defaults.set(enabled, forKey: Self.videoModeKey)
+        failure = nil
+    }
+
     func autoSync() {
         guard canSync else { return }
         isSyncing = true
@@ -141,6 +175,10 @@ final class BridgeSession {
             do {
                 let report = try await bridge.measureTiming()
                 syncReport = report
+                rememberLatencies(from: report)
+                if videoMode, source == .systemAudio {
+                    applyVideoLatency()
+                }
                 if let delays = report.delays {
                     for (id, delay) in delays { set(delay, for: \.delayMilliseconds, on: id) }
                 } else {
@@ -222,7 +260,9 @@ final class BridgeSession {
                 }
             if connectedOutputs != outputs { connectedOutputs = outputs }
             if discoveryError != nil { discoveryError = nil }
-            if !isRunning {
+            if isRunning {
+                recoverSpeakers()
+            } else {
                 pruneSelection()
             }
         } catch {
@@ -233,26 +273,20 @@ final class BridgeSession {
 
     func start() {
         guard canStart else { return }
-        let outputs = connectedOutputs.filter { selectedIDs.contains($0.id) }
-        guard !outputs.isEmpty else { return }
+        isStarting = true
         failure = nil
+        notice = nil
         syncReport = nil
         syncFailure = nil
-        do {
-            try bridge.start(source: source, outputs: outputs.map { ($0, settings(for: $0.id)) },
-                             movieStrength: effectiveMovieStrength, captureAllOutputs: captureAllOutputs)
-            activeOutputs = outputs
-            pollStatus()
-            if syncsOnStart { autoSync() }
-        } catch {
-            bridge.stop()
-            failure = Failure(title: "Couldn’t start the bridge", message: error.localizedDescription)
-            refreshOutputs()
-        }
+        Task { await startBridge(recovering: false) }
     }
 
     func pollStatus() {
-        guard isRunning, let current = bridge.status() else { return }
+        guard isRunning, !recovering, let current = bridge.status() else { return }
+        if current.outputDisconnected {
+            recoverSpeakers()
+            return
+        }
         if let issue = current.issue {
             stop()
             failure = Failure(title: "Bridge stopped due to an audio issue", message: issue)
@@ -266,8 +300,9 @@ final class BridgeSession {
     }
 
     func stop() {
-        guard isRunning else { return }
+        guard isRunning || savedOutput != nil else { return }
         bridge.stop()
+        releaseVideoClock()
         activeOutputs = []
         inputLevel = 0
         signals = [:]
@@ -275,12 +310,125 @@ final class BridgeSession {
         capturePath = nil
         syncReport = nil
         syncFailure = nil
+        notice = nil
         pruneSelection()
+    }
+
+    private func startBridge(recovering: Bool) async {
+        defer { if !recovering { isStarting = false } }
+        let outputs = connectedOutputs.filter { selectedIDs.contains($0.id) }
+        guard !outputs.isEmpty else {
+            if recovering {
+                stop()
+                failure = Failure(title: "Bridge stopped", message: "The selected speakers disconnected.")
+            }
+            return
+        }
+        do {
+            if !recovering { try await prepareVideoClock(for: outputs) }
+            else if videoMode, source == .systemAudio { applyVideoLatency() }
+            let started = try bridge.start(source: source, outputs: outputs.map { ($0, settings(for: $0.id)) },
+                                           movieStrength: effectiveMovieStrength, captureAllOutputs: captureAllOutputs)
+            activeOutputs = started.outputs
+            if !started.skipped.isEmpty {
+                notice = Failure(
+                    title: "Some speakers didn’t start",
+                    message: "\(started.skipped.joined(separator: ", ")) couldn’t join. The others are playing. The bridge will try again when a speaker reconnects."
+                )
+            } else if recovering {
+                notice = nil
+            }
+            pollStatus()
+            if !recovering, syncsOnStart { autoSync() }
+        } catch {
+            bridge.stop()
+            releaseVideoClock()
+            activeOutputs = []
+            failure = Failure(title: recovering ? "Bridge stopped" : "Couldn’t start the bridge",
+                              message: error.localizedDescription)
+            refreshOutputs()
+        }
+    }
+
+    private func recoverSpeakers() {
+        guard isRunning, !recovering, !isStarting else { return }
+        let wanted = Set(connectedOutputs.filter { selectedIDs.contains($0.id) }.map(\.id))
+        let playing = Set(activeOutputs.map(\.id))
+        guard wanted != playing else { return }
+        recovering = true
+        isStarting = true
+        bridge.stop()
+        activeOutputs = []
+        signals = [:]
+        soloID = nil
+        Task {
+            defer {
+                recovering = false
+                isStarting = false
+            }
+            await startBridge(recovering: true)
+        }
+    }
+
+    private func prepareVideoClock(for outputs: [AudioOutput]) async throws {
+        guard videoMode, source == .systemAudio else { return }
+        guard let driver = Bundle.main.url(forResource: "StereoBridgeVideo", withExtension: "driver") else {
+            throw BridgeStartFailure("This copy of Stereo Bridge doesn’t include the video driver.")
+        }
+        let previous = VideoClock.currentOutputUID()
+        try await VideoClock.install(driver: driver)
+        if let previous, previous != VideoClock.deviceUID, savedOutput == nil {
+            // Installing reloads Core Audio, which can change the Mac output.
+            savedOutput = SavedAudioOutput(uid: previous)
+        }
+        let latency = videoLatency(for: outputs)
+        let replaced = try VideoClock.activate(latencyMilliseconds: latency)
+        if savedOutput == nil { savedOutput = replaced }
+        if let savedOutput { defaults.set(savedOutput.uid, forKey: Self.previousOutputKey) }
+        videoLatencyMilliseconds = latency
+    }
+
+    private func applyVideoLatency() {
+        let latency = videoLatency(for: activeOutputs.isEmpty ? connectedOutputs.filter { selectedIDs.contains($0.id) } : activeOutputs)
+        do {
+            try VideoClock.setLatency(milliseconds: latency)
+            videoLatencyMilliseconds = latency
+        } catch {
+            notice = Failure(title: "Video delay wasn’t updated", message: error.localizedDescription)
+        }
+    }
+
+    private func videoLatency(for outputs: [AudioOutput]) -> Int {
+        let measured = outputs.compactMap { measuredLatency[$0.id] }
+        let reported = outputs.map(\.reportedLatencyMilliseconds)
+        return min(max(measured.max() ?? reported.max() ?? 0, 0), VideoClock.maximumLatencyMilliseconds)
+    }
+
+    private func rememberLatencies(from report: SyncReport) {
+        for (id, timing) in report.timings where timing.quality == .steady {
+            measuredLatency[id] = Int(timing.latencyMilliseconds.rounded())
+        }
+        if let data = try? JSONEncoder().encode(measuredLatency) {
+            defaults.set(data, forKey: Self.measuredLatencyKey)
+        }
+    }
+
+    private func releaseVideoClock() {
+        VideoClock.restore(savedOutput)
+        savedOutput = nil
+        videoLatencyMilliseconds = 0
+        defaults.removeObject(forKey: Self.previousOutputKey)
     }
 
     private func pruneSelection() {
         let next = selectedIDs.intersection(connectedOutputs.map(\.id))
         if next != selectedIDs { selectedIDs = next }
+    }
+
+    private struct BridgeStartFailure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+        init(_ message: String) { self.message = message }
     }
 
     private nonisolated static func normalized(_ settings: SpeakerSettings) -> SpeakerSettings {
