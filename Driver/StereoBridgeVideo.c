@@ -126,10 +126,10 @@
 //		- provides a rate scalar of 1.0 via hard coding
 //	- a single input stream
 //		- supports 2 channels of 32 bit float LPCM samples
-//		- always produces zeros 
+//		- returns the audio most recently written to the output
 //	- a single output stream
 //		- supports 2 channels of 32 bit float LPCM samples
-//		- data written to it is ignored
+//		- keeps the Mac silent and stores the mix for capture
 //	- controls
 //		- master input volume
 //		- master output volume
@@ -180,6 +180,7 @@ static pthread_mutex_t			gDevice_IOMutex					= PTHREAD_MUTEX_INITIALIZER;
 static Float64					gDevice_SampleRate				= 44100.0;
 static UInt64					gDevice_IOIsRunning				= 0;
 static const UInt32				kDevice_RingBufferSize			= 16384;
+static Float32					gDevice_RingBuffer[16384 * 2];
 static Float64					gDevice_HostTicksPerFrame		= 0.0;
 static UInt64					gDevice_NumberTimeStamps		= 0;
 static Float64					gDevice_AnchorSampleTime		= 0.0;
@@ -190,8 +191,8 @@ static bool						gStream_Output_IsActive			= true;
 
 static const Float32			kVolume_MinDB					= -96.0;
 static const Float32			kVolume_MaxDB					= 6.0;
-static Float32					gVolume_Input_Master_Value		= 0.0;
-static Float32					gVolume_Output_Master_Value		= 0.0;
+static Float32					gVolume_Input_Master_Value		= 1.0;
+static Float32					gVolume_Output_Master_Value		= 1.0;
 
 static bool						gMute_Input_Master_Value		= false;
 static bool						gMute_Output_Master_Value		= false;
@@ -216,6 +217,45 @@ static UInt32 StereoBridge_LatencyFrames(void)
 	Float64 rate = gDevice_SampleRate;
 	if(rate < 8000.0) rate = 48000.0;
 	return (UInt32)((milliseconds * rate) / 1000.0 + 0.5);
+}
+
+//	Copy stereo float frames between the HAL buffer and the ring. The device
+//	never plays the ring to a speaker. Keeping the mix is what lets Core Audio
+//	deliver that audio to a process tap, and the input stream returns the same
+//	frames for loopback capture.
+static void StereoBridge_CopyRing(Float32* ioBuffer, Float64 inSampleTime, UInt32 inFrameCount, Boolean inWrite)
+{
+	UInt32 theFrame;
+	UInt64 theStart;
+
+	if((ioBuffer == NULL) || (inFrameCount == 0))
+	{
+		return;
+	}
+	if(inSampleTime < 0.0)
+	{
+		if(!inWrite)
+		{
+			memset(ioBuffer, 0, inFrameCount * 2 * sizeof(Float32));
+		}
+		return;
+	}
+
+	theStart = (UInt64)inSampleTime;
+	for(theFrame = 0; theFrame < inFrameCount; ++theFrame)
+	{
+		UInt32 theIndex = (UInt32)((theStart + theFrame) % kDevice_RingBufferSize) * 2;
+		if(inWrite)
+		{
+			gDevice_RingBuffer[theIndex] = ioBuffer[theFrame * 2];
+			gDevice_RingBuffer[theIndex + 1] = ioBuffer[theFrame * 2 + 1];
+		}
+		else
+		{
+			ioBuffer[theFrame * 2] = gDevice_RingBuffer[theIndex];
+			ioBuffer[theFrame * 2 + 1] = gDevice_RingBuffer[theIndex + 1];
+		}
+	}
 }
 
 //==================================================================================================
@@ -608,6 +648,7 @@ static OSStatus	NullAudio_PerformDeviceConfigurationChange(AudioServerPlugInDriv
 	Float64 theHostClockFrequency = theTimeBaseInfo.denom / theTimeBaseInfo.numer;
 	theHostClockFrequency *= 1000000000.0;
 	gDevice_HostTicksPerFrame = theHostClockFrequency / gDevice_SampleRate;
+	memset(gDevice_RingBuffer, 0, sizeof(gDevice_RingBuffer));
 
 	//	unlock the state mutex
 	pthread_mutex_unlock(&gPlugIn_StateMutex);
@@ -3884,6 +3925,7 @@ static OSStatus	NullAudio_StartIO(AudioServerPlugInDriverRef inDriver, AudioObje
 		gDevice_NumberTimeStamps = 0;
 		gDevice_AnchorSampleTime = 0;
 		gDevice_AnchorHostTime = mach_absolute_time();
+		memset(gDevice_RingBuffer, 0, sizeof(gDevice_RingBuffer));
 	}
 	else
 	{
@@ -4060,7 +4102,7 @@ static OSStatus	NullAudio_DoIOOperation(AudioServerPlugInDriverRef inDriver, Aud
 	//	This is called to actuall perform a given operation. For this device, all we need to do is
 	//	clear the buffer for the ReadInput operation.
 	
-	#pragma unused(inClientID, inIOCycleInfo, ioSecondaryBuffer)
+	#pragma unused(inClientID, ioSecondaryBuffer)
 	
 	//	declare the local variables
 	OSStatus theAnswer = 0;
@@ -4070,11 +4112,15 @@ static OSStatus	NullAudio_DoIOOperation(AudioServerPlugInDriverRef inDriver, Aud
 	FailWithAction(inDeviceObjectID != kObjectID_Device, theAnswer = kAudioHardwareBadObjectError, Done, "NullAudio_DoIOOperation: bad device ID");
 	FailWithAction((inStreamObjectID != kObjectID_Stream_Input) && (inStreamObjectID != kObjectID_Stream_Output), theAnswer = kAudioHardwareBadObjectError, Done, "NullAudio_DoIOOperation: bad stream ID");
 
-	//	clear the buffer if this iskAudioServerPlugInIOOperationReadInput
-	if(inOperationID == kAudioServerPlugInIOOperationReadInput)
+	//	The output mix is stored, and the input stream returns that mix.
+	//	A null device that drops the mix makes a device tap capture silence.
+	if(inOperationID == kAudioServerPlugInIOOperationWriteMix)
 	{
-		//	we are always dealing with a 2 channel 32 bit float buffer
-		memset(ioMainBuffer, 0, inIOBufferFrameSize * 8);
+		StereoBridge_CopyRing((Float32*)ioMainBuffer, inIOCycleInfo->mOutputTime.mSampleTime, inIOBufferFrameSize, true);
+	}
+	else if(inOperationID == kAudioServerPlugInIOOperationReadInput)
+	{
+		StereoBridge_CopyRing((Float32*)ioMainBuffer, inIOCycleInfo->mInputTime.mSampleTime, inIOBufferFrameSize, false);
 	}
 
 Done:

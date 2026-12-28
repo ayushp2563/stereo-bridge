@@ -32,6 +32,8 @@ public struct BridgeStart: Sendable {
 public enum MacAudioCapturePath: Equatable, Sendable {
     case currentOutput(String)
     case allOutputs
+    /// Stereo Bridge Video accepts playback, but a tap of that device stays silent.
+    case videoClock
 }
 
 public struct SpeakerSignal: Equatable, Sendable {
@@ -106,19 +108,25 @@ public final class AudioBridge {
             return device
         }
         let settings = outputs.map { $0.1 }
-        func startSession(tapping route: TapRoute?) throws -> BridgeSession {
+        func startSession(tapping route: TapRoute?, capturePath: MacAudioCapturePath?) throws -> BridgeSession {
             let candidate = BridgeSession(devices: devices)
-            try candidate.start(source: source, settings: settings, movieStrength: movieStrength, route: route)
+            try candidate.start(source: source, settings: settings, movieStrength: movieStrength,
+                                route: route, capturePath: capturePath)
             return candidate
         }
-        if source == .systemAudio, !captureAllOutputs, let route = HAL.defaultStereoOutput(),
-           let scoped = try? startSession(tapping: route) {
+        let route = HAL.defaultStereoOutput()
+        // A device tap of Stereo Bridge Video starts and then delivers zeros,
+        // even while apps are playing to it. The global tap hears that audio.
+        let clockOutput = route?.uid == VideoClock.deviceUID
+        if source == .systemAudio, !captureAllOutputs, !clockOutput, let route,
+           let scoped = try? startSession(tapping: route, capturePath: .currentOutput(route.name)) {
             session = scoped
         } else {
             // Some output layouts, drivers, and macOS versions cannot use a
             // native stereo tap. The global tap also covers explicit per-app
             // routes. The failed scoped session is torn down before this retry.
-            session = try startSession(tapping: nil)
+            let path: MacAudioCapturePath? = source == .systemAudio ? (clockOutput ? .videoClock : .allOutputs) : nil
+            session = try startSession(tapping: nil, capturePath: path)
         }
     }
 
@@ -206,7 +214,8 @@ private final class BridgeSession {
         if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
     }
 
-    func start(source: BridgeSource, settings: [SpeakerSettings], movieStrength: Double, route: TapRoute?) throws {
+    func start(source: BridgeSource, settings: [SpeakerSettings], movieStrength: Double, route: TapRoute?,
+               capturePath: MacAudioCapturePath?) throws {
         let hardwareInputStreams = try devices.reduce(0) { count, device in
             count + (try HAL.ids(device.object, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput)).count
         }
@@ -234,12 +243,11 @@ private final class BridgeSession {
                 // Do not request stereo mixdown here: using the selected
                 // stream's native format avoids Core Audio's global mix buffer.
                 description = CATapDescription(excludingProcesses: [process], deviceUID: route.uid, stream: 0)
-                capturePath = .currentOutput(route.name)
                 tappedDevice = route.object
             } else {
                 description = CATapDescription(stereoGlobalTapButExcludeProcesses: [process])
-                capturePath = .allOutputs
             }
+            self.capturePath = capturePath
             description.name = "Stereo Bridge System Audio"
             description.isPrivate = true
             description.muteBehavior = .mutedWhenTapped
